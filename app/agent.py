@@ -11,7 +11,7 @@ from mcp import ClientSession, MCPError, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from app import observability as obs
-from app.llm import _get_client
+from app.llm import MODEL, _get_client
 from app.guardrails import detect_injection
 from app.prompts import AGENT_RULES, SYSTEM_PROMPT
 from app.retrieval import search
@@ -19,7 +19,7 @@ from app.resilience import acall, model_chain
 from app.router import pick_model
 
 ROOT = Path(__file__).resolve().parent.parent
-MAX_ROUNDS = 4  # each round is one Gemini request; the free tier is tight
+MAX_ROUNDS = 5  # one extra round lets the model synthesize after a multi-query search
 TOP_K = 5
 IDENTITY_ARG = "employee_id"  # injected by us, never chosen by the model
 WRITE_TOOLS = {"request_leave", "approve_leave", "create_ticket", "send_slack_message"}
@@ -166,14 +166,21 @@ async def _run(messages: list[dict], employee_id: str, state_dir: str | None = N
             reply = ""
             chosen_model = pick_model(messages)
             logger.info("Selected model=%s", chosen_model)
+            if chosen_model == MODEL:
+                models = model_chain(MODEL)
+            else:
+                models = [chosen_model] + [m for m in model_chain(MODEL) if m != chosen_model]
             for _ in range(MAX_ROUNDS):
                 resp = await acall(
                     lambda m: _get_client().aio.models.generate_content(
                         model=m, contents=contents, config=config
                     ),
-                    model_chain(chosen_model),
+                    models,
                 )
                 obs.add_usage(resp, chosen_model)
+                actual_model = getattr(resp, "model_version", None)
+                if chosen_model != MODEL and actual_model and actual_model != chosen_model:
+                    models = model_chain(MODEL)
                 calls = resp.function_calls
                 if not calls:
                     reply = resp.text or ""

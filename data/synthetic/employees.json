@@ -6,5 +6,17 @@
   {"id": "E003", "name": "Carla Mendes", "email": "carla.mendes@example.test", "manager_id": null, "role": "manager",
    "leave": {"annual": {"total": 25, "used": 10}, "sick": {"total": 10, "used": 2}}},
   {"id": "E004", "name": "Dana Okafor", "email": "dana.okafor@example.test", "manager_id": null, "role": "hr_admin",
-   "leave": {"annual": {"total": 25, "used": 5}, "sick": {"total": 10, "used": 0}}}
+   "leave": {"annual": {"total": 25, "used": 5}, "sick": {"total": 10, "used": 0}}},
+  {"id": "E005", "name": "Mark Scout", "email": "mark.scout@example.test", "manager_id": "E010", "role": "employee",
+   "leave": {"annual": {"total": 25, "used": 7}, "sick": {"total": 10, "used": 2}}},
+   {"id": "E006", "name": "Helly R.", "email": "helly.r@example.test", "manager_id": "E010", "role": "employee",
+   "leave": {"annual": {"total": 25, "used": 8}, "sick": {"total": 10, "used": 1}}},
+   {"id": "E007", "name": "Dylan", "email": "dylan@example.test", "manager_id": "E010", "role": "employee",
+   "leave": {"annual": {"total": 25, "used": 10}, "sick": {"total": 10, "used": 2}}},
+   {"id": "E008", "name": "Irving", "email": "irving@example.test", "manager_id": "E010", "role": "employee",
+   "leave": {"annual": {"total": 25, "used": 11}, "sick": {"total": 10, "used": 2}}},
+   {"id": "E009", "name": "Milchick", "email": "milchick@example.test", "manager_id": null, "role": "hr_admin",
+   "leave": {"annual": {"total": 25, "used": 14}, "sick": {"total": 10, "used": 2}}},
+   {"id": "E010", "name": "Harmony Cobel", "email": "harmony.cobel@example.test", "manager_id": null, "role": "manager",
+   "leave": {"annual": {"total": 25, "used": 3}, "sick": {"total": 10, "used": 2}}}
 ]

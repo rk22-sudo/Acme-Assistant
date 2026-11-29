@@ -28,9 +28,25 @@ def _find(employee_id: str) -> dict | None:
 
 
 def _resolve(target: str) -> dict | None:
-    """Find an employee by ID or full name, case-insensitive."""
-    t = target.strip().lower()
-    return next((e for e in _all_employees() if e["id"].lower() == t or e["name"].lower() == t), None)
+    """Find by ID, full name, or an unambiguous name prefix, case-insensitive."""
+    t = " ".join(target.casefold().split())
+    if not t:
+        return None
+    employees = _all_employees()
+    exact = [
+        e for e in employees
+        if e["id"].casefold() == t or " ".join(e["name"].casefold().split()) == t
+    ]
+    if len(exact) == 1:
+        return exact[0]
+    if exact:
+        return None
+
+    matches = [
+        e for e in employees
+        if any(part.startswith(t) for part in e["name"].casefold().split())
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _subject(caller_id: str, target: str) -> tuple[dict | None, dict | None]:
@@ -85,7 +101,7 @@ def _balance(emp: dict, leave_type: str) -> dict:
 
 def get_leave_balance(employee_id: str, target: str = "") -> dict:
     """Get a leave balance (annual and sick), in working days. 'pending' counts days requested but not yet approved.
-    Leave 'target' empty for your own balance. Managers can pass a direct report's name or ID in 'target';
+    Leave 'target' empty for your own balance. Managers can pass an unambiguous name or ID for a direct report;
     HR admins can pass anyone's. Other requests are denied."""
     emp, err = _subject(employee_id, target)
     if err:
@@ -173,7 +189,7 @@ def create_ticket(employee_id: str, category: str, title: str, description: str)
 
 
 def list_tickets(employee_id: str, target: str = "") -> dict:
-    """List support tickets. Leave 'target' empty for your own. Managers can pass a direct report's name or ID;
+    """List support tickets. Leave 'target' empty for your own. Managers can pass an unambiguous name or ID for a direct report;
     HR admins can pass anyone's. Other requests are denied."""
     emp, err = _subject(employee_id, target)
     if err:

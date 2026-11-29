@@ -24,7 +24,7 @@ def backoff(attempt: int) -> float:
 
 def _classify(exc: APIError) -> str:
     """'retry' = try this model again, 'next' = give up on this model, 'raise' = real error."""
-    if exc.code == 504:  # deadline exceeded: retrying the same slow model rarely helps
+    if exc.code in (404, 504):  # missing model or deadline: move to the next configured model
         return "next"
     if exc.code not in RETRY_CODES:
         return "raise"
