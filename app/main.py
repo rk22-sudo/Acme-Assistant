@@ -1,24 +1,29 @@
 import os
 import logging
 import re
+from dataclasses import dataclass
 from typing import Literal
 from pathlib import Path
 from fastapi.responses import FileResponse
 
+import anyio
 from fastapi import FastAPI, Header, HTTPException, Request
 from google.genai.errors import APIError
 from mcp import MCPError
 from pydantic import BaseModel
+from sqlalchemy import select
 
 from app import auth
+from app.accounts import router as accounts_router
 from app import observability as obs
 from app.agent import execute_tool, run as run_agent
 from app.cache import ResponseCache, cacheable
+from app import db
 from app.guardrails import REFUSAL, detect_injection, redact_pii
 from app.llm import LLMConfigurationError
-from app.tools import _find
 
 app = FastAPI(title="Handbook Assistant")
+app.include_router(accounts_router)
 logger = logging.getLogger(__name__)
 obs.setup_logging()
 try:
@@ -64,21 +69,56 @@ class ConfirmRequest(BaseModel):
     action_token: str
 
 
-class LoginRequest(BaseModel):
-    employee_id: str
+@dataclass(frozen=True)
+class Principal:
+    user_id: int
+    company_id: int
+    role: str
+    employee_id: str | None
+    email: str
 
 
-def current_employee(authorization: str | None = Header(default=None)) -> str:
-    """Verify the bearer token and return the employee id it was issued for."""
+def _load_principal(authorization: str | None) -> Principal:
     challenge = {"WWW-Authenticate": "Bearer"}
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Missing bearer token", headers=challenge)
     try:
-        return auth.verify_token(authorization[len("Bearer "):])
+        subject = auth.verify_token(authorization[len("Bearer "):])
+        user_id = int(subject)
+        if str(user_id) != subject:
+            raise ValueError("Non-canonical subject")
     except auth.AuthConfigurationError as exc:
         raise HTTPException(status_code=503, detail="Authentication is not configured") from exc
-    except auth.AuthError as exc:
+    except (auth.AuthError, ValueError) as exc:
         raise HTTPException(status_code=401, detail="Invalid or expired token", headers=challenge) from exc
+    with db.session_scope() as session:
+        user = session.get(db.User, user_id)
+        membership = session.scalar(select(db.Membership).where(db.Membership.user_id == user_id))
+        if user is None or membership is None or membership.status != "active":
+            raise HTTPException(status_code=403, detail="An active membership is required")
+        return Principal(
+            user_id=user.id,
+            company_id=membership.company_id,
+            role=membership.role,
+            employee_id=membership.employee_id,
+            email=user.email,
+        )
+
+
+async def current_principal(authorization: str | None = Header(default=None)) -> Principal:
+    return await anyio.to_thread.run_sync(_load_principal, authorization)
+
+
+def _company_name(company_id: int) -> str:
+    with db.session_scope() as session:
+        company = session.get(db.Company, company_id)
+        if company is None:
+            raise HTTPException(status_code=403, detail="An active membership is required")
+        return company.name
+
+
+def _is_demo_company(principal: Principal) -> bool:
+    return principal.employee_id is not None and _company_name(principal.company_id) == "GitLab Handbook Demo"
 
 
 @app.middleware("http")
@@ -106,25 +146,25 @@ def index():
 
 
 @app.get("/metrics")
-def metrics(authorization: str | None = Header(default=None)):
-    """Ops view. hr_admin stands in for an 'admin' role in this demo."""
-    employee = _find(current_employee(authorization))
-    if not employee or employee.get("role") != "hr_admin":
+async def metrics(authorization: str | None = Header(default=None)):
+    """Ops view for active HR admins in the seeded demo company only."""
+    principal = await current_principal(authorization)
+    is_demo = await anyio.to_thread.run_sync(_is_demo_company, principal)
+    if principal.role != "hr_admin" or not is_demo:
         raise HTTPException(status_code=403, detail="Admins only")
     return obs.summary()
 
 
-@app.post("/auth/token")
-def mock_login(req: LoginRequest):
-    """Dev-only stand-in for a real identity provider. Disabled unless MOCK_LOGIN=1."""
-    if os.getenv("MOCK_LOGIN") != "1":
-        raise HTTPException(status_code=404, detail="Not found")
-    if not _find(req.employee_id):
-        raise HTTPException(status_code=404, detail="Unknown employee")
-    try:
-        return {"access_token": auth.create_token(req.employee_id), "token_type": "bearer"}
-    except auth.AuthConfigurationError as exc:
-        raise HTTPException(status_code=503, detail="Authentication is not configured") from exc
+@app.get("/auth/me")
+async def auth_me(authorization: str | None = Header(default=None)):
+    principal = await current_principal(authorization)
+    company_name = await anyio.to_thread.run_sync(_company_name, principal.company_id)
+    return {
+        "email": principal.email,
+        "role": principal.role,
+        "company_name": company_name,
+        "has_hr_tools": principal.employee_id is not None and company_name == "GitLab Handbook Demo",
+    }
 
 
 @app.post("/chat", response_model=ChatResponse)
@@ -139,8 +179,9 @@ async def chat_endpoint(
 
     # Validate the request body before checking credentials so malformed
     # conversations consistently return 422, even when unauthenticated.
-    employee_id = current_employee(authorization)
-    obs.note(employee_id=employee_id)
+    principal = await current_principal(authorization)
+    employee_id = principal.employee_id
+    obs.note(employee_id=str(principal.user_id), company_id=principal.company_id)
 
     messages = [m.model_dump() for m in req.messages]
     matches = [
@@ -151,7 +192,7 @@ async def chat_endpoint(
     if matches:
         logger.warning(
             "Blocked prompt injection for employee %s; patterns=%s",
-            employee_id,
+            principal.user_id,
             sorted({pattern for _, pattern in matches}),
         )
         obs.note(blocked=True)
@@ -168,7 +209,7 @@ async def chat_endpoint(
 
     cache_lookup = len(messages) == 1
     if cache_lookup:
-        cached = cache.get(last_message)
+        cached = cache.get(last_message, scope=principal.company_id)
         if cached is not None:
             obs.note(cache="hit")
             logger.info("Response cache hit")
@@ -179,7 +220,10 @@ async def chat_endpoint(
         logger.info("Response cache miss")
 
     try:
-        result = await run_agent(messages, employee_id)
+        if employee_id is None:
+            result = await run_agent(messages, None, hr_tools=False)
+        else:
+            result = await run_agent(messages, employee_id)
     except LLMConfigurationError as exc:
         raise HTTPException(status_code=503, detail="The chat service is not configured") from exc
     except FileNotFoundError as exc:
@@ -199,14 +243,18 @@ async def chat_endpoint(
     should_cache = cacheable(result, len(messages))
     result["reply"] = redact_pii(result["reply"], kinds=("SSN", "CARD"))[0]
     if should_cache:
-        cache.put(last_message, {"reply": result["reply"], "sources": result["sources"]})
+        cache.put(
+            last_message,
+            {"reply": result["reply"], "sources": result["sources"]},
+            scope=principal.company_id,
+        )
     result["tool_calls"] = [
         {"name": call["name"], "ok": "error" not in call["result"]}
         for call in result["tool_calls"]
     ]
     result["pending_actions"] = [
         {
-            "action_token": auth.create_action_token(employee_id, action["name"], action["args"]),
+            "action_token": auth.create_action_token(principal.user_id, action["name"], action["args"]),
             "name": action["name"],
             "args": action["args"],
         }
@@ -220,17 +268,19 @@ async def confirm_chat_action(
     req: ConfirmRequest,
     authorization: str | None = Header(default=None),
 ):
-    employee_id = current_employee(authorization)
+    principal = await current_principal(authorization)
     try:
-        action_employee, name, args = auth.verify_action_token(req.action_token)
+        action_user_id, name, args = auth.verify_action_token(req.action_token)
     except auth.AuthConfigurationError as exc:
         raise HTTPException(status_code=503, detail="Authentication is not configured") from exc
     except auth.AuthError as exc:
         raise HTTPException(status_code=400, detail="Invalid or expired action token") from exc
-    if action_employee != employee_id:
+    if action_user_id != str(principal.user_id):
         raise HTTPException(status_code=403, detail="Action belongs to another employee")
+    if principal.employee_id is None:
+        raise HTTPException(status_code=400, detail="HR actions are unavailable for this account")
     try:
-        result = await execute_tool(name, args, employee_id)
+        result = await execute_tool(name, args, principal.employee_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Unknown confirmable tool") from exc
     except LLMConfigurationError as exc:

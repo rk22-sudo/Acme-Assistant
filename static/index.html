@@ -67,6 +67,16 @@ textarea{flex:1;border:0;outline:0;resize:none;background:transparent;color:var(
 #send{width:34px;height:34px;border-radius:50%;border:0;background:var(--accent);color:#fff;transition:.15s}
 #send:hover{transform:scale(1.08)}#send:disabled{opacity:.35;transform:none;cursor:default}
 .note{text-align:center;color:var(--muted);font-size:12px;margin-top:8px}
+.auth-wrap{max-width:480px;margin:8vh auto;padding:18px}
+.auth-card,.approvals-card{border:1px solid var(--line);border-radius:14px;padding:20px;background:var(--bg);box-shadow:var(--shadow)}
+.auth-tabs{display:flex;gap:8px;margin-bottom:16px}.auth-tabs button[aria-selected="true"]{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.auth-form{display:grid;gap:12px}.auth-form label{display:grid;gap:4px;color:var(--muted);font-size:13px}
+.auth-form input,.auth-form select{width:100%;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit}
+.auth-msg{min-height:1.5em;color:var(--bad);white-space:pre-wrap}.auth-msg.ok{color:var(--ok)}
+.approvals-wrap{max-width:900px;margin:24px auto;padding:0 18px}.approvals-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.approvals-card table{width:100%;border-collapse:collapse;margin-top:12px}.approvals-card th,.approvals-card td{text-align:left;padding:8px;border-bottom:1px solid var(--line)}
+.approval-actions{display:flex;gap:6px;align-items:center}.approval-actions select{max-width:130px}
+[hidden]{display:none!important}
 @media(max-width:560px){.sugs{grid-template-columns:1fr}}
 </style>
 </head>
@@ -74,12 +84,44 @@ textarea{flex:1;border:0;outline:0;resize:none;background:transparent;color:var(
 <header>
   <div class="brand"><div class="logo">H</div>Handbook Assistant</div>
   <div class="tools">
-    <select id="user" title="Dev-only mock login: pick who you are"></select>
-    <button class="ghost" id="new" title="Start a new chat">+ New chat</button>
+    <span id="account-label"></span>
+    <button class="ghost" id="approvals-toggle" hidden>Approvals</button>
+    <button class="ghost" id="new" title="Start a new chat" hidden>+ New chat</button>
+    <button class="ghost" id="logout" hidden>Log out</button>
   </div>
 </header>
-<main id="chat"><div class="col" id="col"></div></main>
-<footer>
+<main id="auth-view" class="auth-wrap">
+  <section class="auth-card">
+    <div class="auth-tabs" role="tablist">
+      <button class="ghost" id="login-tab" role="tab" aria-selected="true">Login</button>
+      <button class="ghost" id="register-tab" role="tab" aria-selected="false">Register</button>
+    </div>
+    <form id="login-form" class="auth-form">
+      <label>Email<input id="login-email" type="email" autocomplete="email" required maxlength="320"></label>
+      <label>Password<input id="login-password" type="password" autocomplete="current-password" required minlength="10" maxlength="128"></label>
+      <button class="btn" type="submit">Log in</button>
+    </form>
+    <form id="register-form" class="auth-form" hidden>
+      <label>Email<input id="register-email" type="email" autocomplete="email" required maxlength="320"></label>
+      <label>Password<input id="register-password" type="password" autocomplete="new-password" required minlength="10" maxlength="128"></label>
+      <label>Account type<select id="register-type"><option value="create">Create a company</option><option value="join">Join with a code</option></select></label>
+      <label id="company-name-row">Company name<input id="company-name" type="text" maxlength="200"></label>
+      <label id="join-code-row" hidden>Join code<input id="join-code" type="text" maxlength="32" autocomplete="off"></label>
+      <button class="btn" type="submit">Create account</button>
+    </form>
+    <div id="auth-message" class="auth-msg" role="status" aria-live="polite"></div>
+  </section>
+</main>
+<section id="approvals-panel" class="approvals-wrap" hidden>
+  <div class="approvals-card">
+    <div class="approvals-head"><h2>Company approvals</h2><button class="ghost" id="approvals-close">Close</button></div>
+    <p>Join code: <strong id="join-code-display"></strong></p>
+    <div id="approval-message" class="auth-msg" role="status" aria-live="polite"></div>
+    <div id="members-table-wrap"></div>
+  </div>
+</section>
+<main id="chat" hidden><div class="col" id="col"></div></main>
+<footer id="chat-footer" hidden>
   <div class="box">
     <textarea id="in" rows="1" placeholder="Ask about the handbook or your HR items…"></textarea>
     <button id="send" title="Send (Enter)" disabled>↑</button>
@@ -87,14 +129,12 @@ textarea{flex:1;border:0;outline:0;resize:none;background:transparent;color:var(
   <div class="note">Unofficial demo, not affiliated with GitLab. Answers can be wrong; check the sources.</div>
 </footer>
 <script>
-const $=s=>document.querySelector(s), col=$('#col'), inp=$('#in'), send=$('#send'), sel=$('#user');
-const USERS=[['E001','Asha Verma · Employee'],['E002','Ben Carter · Employee'],['E003','Carla Mendes · Manager'],['E004','Dana Okafor · HR admin'],['E005','Mark Scout · Employee'],['E006','Helly R. · Employee'],['E007','Dylan · Employee'],['E008','Irving · Employee'],['E009','Milchick · HR admin'],['E010','Harmony Cobel · Manager']];
+const $=s=>document.querySelector(s), col=$('#col'), inp=$('#in'), send=$('#send');
 const SUGS=[['Reporting harassment','How soon do I have to report discrimination or harassment I witness?'],
 ['My leave balance','How many annual leave days do I have left?'],
 ['Referrals','How do I submit a referral in Greenhouse?'],
 ['Remote work in France','What does the France remote work charter say about expenses?']];
-let uid=sessionStorage.uid||'E001', token=sessionStorage.token||'', history=[], busy=false;
-USERS.forEach(([id,l])=>sel.add(new Option(l,id))); sel.value=uid;
+let token=sessionStorage.token||'', history=[], busy=false, currentUser=null;
 
 const esc=t=>t.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const inl=t=>t.replace(/`([^`]+)`/g,'<code>$1</code>').replace(/\*\*(.+?)\*\*/g,'<b>$1</b>')
@@ -107,16 +147,78 @@ function md(t){const o=[];let l=false;
 const el=(tag,cls,html)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(html!=null)e.innerHTML=html;return e};
 const bottom=()=>$('#chat').scrollTo(0,1e9);
 
-async function login(){
-  const r=await fetch('/auth/token',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({employee_id:uid})});
-  if(!r.ok)throw new Error(r.status==404?'Login is off. Set MOCK_LOGIN=1 in .env and restart uvicorn.':'Login failed ('+r.status+')');
-  token=(await r.json()).access_token;sessionStorage.uid=uid;sessionStorage.token=token}
-async function api(path,body,retry=true){
-  if(!token)await login();
-  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)});
-  if(r.status==401&&retry){await login();return api(path,body,false)}
+function authMessage(text,ok=false){const e=$('#auth-message');e.textContent=text;e.classList.toggle('ok',ok)}
+function setAuthTab(mode){
+  const isLogin=mode==='login';$('#login-form').hidden=!isLogin;$('#register-form').hidden=isLogin;
+  $('#login-tab').setAttribute('aria-selected',String(isLogin));$('#register-tab').setAttribute('aria-selected',String(!isLogin));
+  authMessage('')}
+function showAuth(message=''){
+  token='';sessionStorage.removeItem('token');currentUser=null;history=[];
+  $('#auth-view').hidden=false;$('#approvals-panel').hidden=true;$('#chat').hidden=true;$('#chat-footer').hidden=true;
+  $('#new').hidden=true;$('#logout').hidden=true;$('#approvals-toggle').hidden=true;$('#account-label').textContent='';
+  setAuthTab('login');if(message)authMessage(message)}
+function enterApp(profile){
+  currentUser=profile;$('#auth-view').hidden=true;$('#approvals-panel').hidden=true;$('#chat').hidden=false;$('#chat-footer').hidden=false;
+  $('#new').hidden=false;$('#logout').hidden=false;$('#approvals-toggle').hidden=profile.role!=='hr_admin';
+  $('#account-label').textContent=profile.email+' · '+profile.role+' · '+profile.company_name;
+  empty();inp.focus()}
+async function loadCurrentUser(){
+  const r=await fetch('/auth/me',{headers:{Authorization:'Bearer '+token}});
+  if(!r.ok)throw new Error('Your session is no longer active. Please log in again.');
+  enterApp(await r.json())}
+async function api(path,body){
+  const options={method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token}};
+  if(body!==undefined){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body)}
+  const r=await fetch(path,options);
+  if(r.status===401||r.status===403){showAuth('Your session is no longer active. Please log in again.');throw new Error('Please log in again.')}
   if(!r.ok){let d='';try{d=(await r.json()).detail}catch{}throw new Error(d||'Request failed ('+r.status+')')}
   return r.json()}
+
+$('#login-tab').onclick=()=>setAuthTab('login');$('#register-tab').onclick=()=>setAuthTab('register');
+$('#register-type').onchange=()=>{
+  const create=$('#register-type').value==='create';$('#company-name-row').hidden=!create;$('#join-code-row').hidden=create;
+  $('#company-name').required=create;$('#join-code').required=!create};
+$('#register-type').dispatchEvent(new Event('change'));
+$('#login-form').onsubmit=async e=>{
+  e.preventDefault();authMessage('Signing in…',true);
+  const response=await fetch('/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:$('#login-email').value,password:$('#login-password').value})});
+  let data={};try{data=await response.json()}catch{}
+  if(response.status===403){authMessage(data.detail==='Your membership is awaiting approval'?"Waiting for approval by your company's HR admin":(data.detail||'Your access was revoked'));return}
+  if(!response.ok){authMessage(data.detail||'Invalid email or password');return}
+  token=data.access_token;sessionStorage.token=token;
+  try{await loadCurrentUser()}catch{showAuth('Your session is no longer active. Please log in again.')}};
+$('#register-form').onsubmit=async e=>{
+  e.preventDefault();authMessage('Creating account…',true);
+  const create=$('#register-type').value==='create',body={email:$('#register-email').value,password:$('#register-password').value};
+  body[create?'company_name':'join_code']=$('#'+(create?'company-name':'join-code')).value;
+  const response=await fetch('/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  let data={};try{data=await response.json()}catch{}
+  if(!response.ok){authMessage(data.detail||'Registration failed');return}
+  if(data.status==='pending'){authMessage("Waiting for approval by your company's HR admin",true);return}
+  token=data.access_token;sessionStorage.token=token;
+  try{await loadCurrentUser()}catch{showAuth('Your session could not be started. Please log in.')}};
+$('#logout').onclick=()=>showAuth();
+$('#approvals-toggle').onclick=async()=>{ $('#approvals-panel').hidden=false;await loadApprovals() };
+$('#approvals-close').onclick=()=>$('#approvals-panel').hidden=true;
+async function loadApprovals(){
+  const message=$('#approval-message');message.textContent='Loading members…';message.classList.remove('ok');
+  try{
+    const data=await api('/company/members');$('#join-code-display').textContent=data.join_code;
+    const table=document.createElement('table'),head=document.createElement('thead'),headRow=document.createElement('tr');
+    for(const title of ['Email','Role','Status','Actions']){const th=document.createElement('th');th.textContent=title;headRow.append(th)}
+    head.append(headRow);table.append(head);const body=document.createElement('tbody');
+    for(const member of data.members){
+      const row=document.createElement('tr'),email=document.createElement('td'),roleCell=document.createElement('td'),status=document.createElement('td'),actions=document.createElement('td');
+      email.textContent=member.email;roleCell.textContent=member.role;status.textContent=member.status;actions.className='approval-actions';
+      if(member.status==='pending'){
+        const role=document.createElement('select');for(const value of ['employee','manager']){const option=document.createElement('option');option.value=value;option.textContent=value;role.append(option)}
+        const approve=document.createElement('button');approve.className='btn';approve.textContent='Approve';approve.onclick=async()=>{try{await api('/company/members/'+member.user_id+'/approve',{role:role.value});await loadApprovals()}catch(err){message.textContent=err.message}};
+        actions.append(role,approve)}
+      if(member.status!=='revoked'&&member.email!==currentUser.email){
+        const revoke=document.createElement('button');revoke.className='btn sec';revoke.textContent='Revoke';revoke.onclick=async()=>{try{await api('/company/members/'+member.user_id+'/revoke',{});await loadApprovals()}catch(err){message.textContent=err.message}};actions.append(revoke)}
+      row.append(email,roleCell,status,actions);body.append(row)}
+    table.append(body);const wrap=$('#members-table-wrap');wrap.replaceChildren(table);message.textContent=''
+  }catch(err){message.textContent=err.message}}
 
 function empty(){col.innerHTML='';const e=el('div','empty','<h1>How can I help?</h1><p>Ask about GitLab’s public handbook, or your own leave and tickets.</p>');
   const g=el('div','sugs');SUGS.forEach(([t,q])=>{const b=el('button','sug',`<b>${t}</b><small>${esc(q)}</small>`);b.onclick=()=>ask(q);g.append(b)});
@@ -159,8 +261,8 @@ inp.oninput=()=>{inp.style.height='auto';inp.style.height=inp.scrollHeight+'px';
 inp.onkeydown=e=>{if(e.key=='Enter'&&!e.shiftKey){e.preventDefault();ask(inp.value)}};
 send.onclick=()=>ask(inp.value);
 $('#new').onclick=()=>{history=[];busy=false;empty();inp.focus()};
-sel.onchange=async()=>{uid=sel.value;token='';history=[];empty();try{await login()}catch(e){col.append(el('div','bubble err',esc(e.message)))}};
-empty();inp.focus();
+if(token){loadCurrentUser().catch(()=>showAuth('Your session is no longer active. Please log in again.'))}
+else showAuth();
 </script>
 </body>
 </html>

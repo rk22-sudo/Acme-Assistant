@@ -1,4 +1,3 @@
-from app import auth
 import time
 
 import pytest
@@ -18,9 +17,9 @@ def throttle():
 client = TestClient(app)
 
 
-def test_chat_endpoint_runs_the_agent_end_to_end():
+def test_chat_endpoint_runs_the_agent_end_to_end(tenant_db, token_for):
         r = client.post("/chat",
-                    headers={"Authorization": f"Bearer {auth.create_token('E001')}"},
+                    headers={"Authorization": f"Bearer {token_for('E001')}"},
                     json={"messages": [{"role": "user", "content": "How many sick days do I have left?"}]})
 
 

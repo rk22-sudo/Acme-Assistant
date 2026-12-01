@@ -80,7 +80,8 @@ def finish_request(ctx: dict, method: str, path: str, status: int, error: str | 
     event = {
         "request_id": ctx["request_id"], "method": method, "path": path, "status": status,
         "latency_ms": round((time.perf_counter() - ctx["t0"]) * 1000),
-        "employee_id": ctx.get("employee_id"), "cache": ctx.get("cache"),
+        "employee_id": ctx.get("employee_id"), "company_id": ctx.get("company_id"),
+        "cache": ctx.get("cache"),
         "blocked": bool(ctx.get("blocked")), "model": ctx.get("model"),
         "model_calls": ctx["model_calls"], "prompt_tokens": ctx["prompt_tokens"],
         "output_tokens": ctx["output_tokens"], "tools": list(ctx["tools"]), "error": error,

@@ -2,6 +2,7 @@ import json
 import logging
 import re
 import sys
+from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from mcp.client.stdio import stdio_client
 from app import observability as obs
 from app.llm import MODEL, _get_client
 from app.guardrails import detect_injection
-from app.prompts import AGENT_RULES, SYSTEM_PROMPT
+from app.prompts import AGENT_RULES, HANDBOOK_ONLY_RULES, SYSTEM_PROMPT
 from app.retrieval import search
 from app.resilience import acall, model_chain
 from app.router import pick_model
@@ -24,6 +25,24 @@ TOP_K = 5
 IDENTITY_ARG = "employee_id"  # injected by us, never chosen by the model
 WRITE_TOOLS = {"request_leave", "approve_leave", "create_ticket", "send_slack_message"}
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _optional_stdio(params, enabled: bool):
+    if not enabled:
+        yield None, None
+        return
+    async with stdio_client(params) as streams:
+        yield streams
+
+
+@asynccontextmanager
+async def _optional_session(read, write, enabled: bool):
+    if not enabled:
+        yield None
+        return
+    async with ClientSession(read, write) as session:
+        yield session
 
 SEARCH_TOOL = types.FunctionDeclaration(
     name="search_handbook",
@@ -101,9 +120,13 @@ def _leaf(exc: BaseException) -> BaseException:
     return exc
 
 
-async def run(messages: list[dict], employee_id: str, state_dir: str | None = None) -> dict:
+async def run(
+    messages: list[dict], employee_id: str | None, state_dir: str | None = None, *, hr_tools: bool = True
+) -> dict:
+    if hr_tools and employee_id is None:
+        raise ValueError("employee_id is required when HR tools are enabled")
     try:
-        return await _run(messages, employee_id, state_dir)
+        return await _run(messages, employee_id, state_dir, hr_tools)
     except BaseExceptionGroup as group:
         raise _leaf(group) from group
 
@@ -133,7 +156,9 @@ async def execute_tool(name: str, args: dict, employee_id: str, state_dir: str |
         raise _leaf(group) from group
 
 
-async def _run(messages: list[dict], employee_id: str, state_dir: str | None = None) -> dict:
+async def _run(
+    messages: list[dict], employee_id: str | None, state_dir: str | None = None, hr_tools: bool = True
+) -> dict:
     sources: list[dict] = []
     tool_calls: list[dict] = []
     pending: list[dict] = []
@@ -150,14 +175,20 @@ async def _run(messages: list[dict], employee_id: str, state_dir: str | None = N
     params = StdioServerParameters(
         command=sys.executable, args=["-m", "app.mcp_server"], cwd=str(ROOT), env=env
     )
-    async with stdio_client(params) as (read, write):
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            mcp_tools = (await session.list_tools()).tools
+    async with _optional_stdio(params, hr_tools) as (read, write):
+        async with _optional_session(read, write, hr_tools) as session:
+            mcp_tools = []
+            if hr_tools:
+                assert session is not None and employee_id is not None
+                await session.initialize()
+                mcp_tools = (await session.list_tools()).tools
             takes_identity = {t.name for t in mcp_tools if IDENTITY_ARG in t.input_schema.get("properties", {})}
 
             config = types.GenerateContentConfig(
-                system_instruction=f"{SYSTEM_PROMPT}\n{AGENT_RULES}\nToday's date: {date.today().isoformat()}.",
+                system_instruction=(
+                    f"{SYSTEM_PROMPT}\n{AGENT_RULES if hr_tools else HANDBOOK_ONLY_RULES}\n"
+                    f"Today's date: {date.today().isoformat()}."
+                ),
                 temperature=0.3,
                 tools=[types.Tool(function_declarations=[SEARCH_TOOL] + [to_declaration(t) for t in mcp_tools])],
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
@@ -192,13 +223,18 @@ async def _run(messages: list[dict], employee_id: str, state_dir: str | None = N
                     args = dict(call.args or {})
                     if call.name == "search_handbook":
                         result = await _search_handbook(str(args.get("query", "")), sources)
-                    elif call.name in WRITE_TOOLS:
+                    elif call.name in WRITE_TOOLS and hr_tools:
                         pending.append({
                             "name": call.name,
                             "args": {k: v for k, v in args.items() if k != IDENTITY_ARG},
                         })
                         result = {"status": "awaiting_user_confirmation"}
                     else:
+                        if not hr_tools or session is None or employee_id is None:
+                            result = {"error": "HR tools are not available for this account"}
+                            tool_calls.append({"name": call.name, "args": args, "result": result})
+                            parts.append(types.Part.from_function_response(name=call.name, response=result))
+                            continue
                         try:
                             raw = await session.call_tool(call.name, build_args(call.name, args, takes_identity, employee_id))
                             result = _parse(raw)

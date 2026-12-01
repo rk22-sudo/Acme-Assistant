@@ -22,9 +22,14 @@ class ResponseCache:
             if current - entry["created"] >= self.ttl_seconds:
                 del self._entries[key]
 
-    def get(self, question, embedding=None):
+    @staticmethod
+    def _key(question, scope=None):
+        normalized = ResponseCache.normalize(question)
+        return normalized if scope is None else f"{scope}:{normalized}"
+
+    def get(self, question, embedding=None, scope=None):
         self._drop_expired()
-        key = self.normalize(question)
+        key = self._key(question, scope)
         if key in self._entries:
             return self._entries[key]["value"]
         if self.threshold is None or embedding is None:
@@ -33,6 +38,8 @@ class ResponseCache:
         best_score = float("-inf")
         best_value = None
         for entry in self._entries.values():
+            if entry.get("scope") != scope:
+                continue
             candidate = entry.get("embedding")
             if candidate is None or len(candidate) != len(embedding):
                 continue
@@ -41,12 +48,14 @@ class ResponseCache:
                 best_score, best_value = score, entry["value"]
         return best_value if best_score >= self.threshold else None
 
-    def put(self, question, value, embedding=None):
+    def put(self, question, value, embedding=None, scope=None):
         self._drop_expired()
-        key = self.normalize(question)
+        key = self._key(question, scope)
         if key in self._entries:
             del self._entries[key]
-        self._entries[key] = {"created": self.now(), "value": value, "embedding": embedding}
+        self._entries[key] = {
+            "created": self.now(), "value": value, "embedding": embedding, "scope": scope,
+        }
         while len(self._entries) > self.max_entries:
             del self._entries[next(iter(self._entries))]
 

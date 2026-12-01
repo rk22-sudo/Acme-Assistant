@@ -14,7 +14,6 @@ client = TestClient(app)
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
     monkeypatch.setenv("JWT_SECRET", SECRET)
-    monkeypatch.setenv("MOCK_LOGIN", "1")
 
 
 def _claims(**over):
@@ -57,16 +56,3 @@ def test_chat_rejects_a_garbage_token():
     assert r.status_code == 401
 
 
-def test_login_returns_a_working_token():
-    r = client.post("/auth/token", json={"employee_id": "E003"})
-    assert r.status_code == 200
-    assert auth.verify_token(r.json()["access_token"]) == "E003"
-
-
-def test_login_unknown_employee_is_404():
-    assert client.post("/auth/token", json={"employee_id": "E999"}).status_code == 404
-
-
-def test_login_is_disabled_unless_enabled(monkeypatch):
-    monkeypatch.delenv("MOCK_LOGIN")
-    assert client.post("/auth/token", json={"employee_id": "E001"}).status_code == 404

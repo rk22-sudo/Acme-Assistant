@@ -24,14 +24,14 @@ def _secret() -> str:
     return secret
 
 
-def create_token(employee_id: str) -> str:
+def create_token(subject: str | int) -> str:
     now = int(time.time())
-    claims = {"sub": employee_id, "iss": ISSUER, "iat": now, "exp": now + TTL_SECONDS}
+    claims = {"sub": str(subject), "iss": ISSUER, "iat": now, "exp": now + TTL_SECONDS}
     return jwt.encode(claims, _secret(), algorithm="HS256")
 
 
 def verify_token(token: str) -> str:
-    """Return the employee id (sub) from a valid token."""
+    """Return the user ID (sub) from a valid token."""
     try:
         claims = jwt.decode(
             token,
@@ -45,10 +45,10 @@ def verify_token(token: str) -> str:
     return str(claims["sub"])
 
 
-def create_action_token(employee_id: str, name: str, args: dict) -> str:
+def create_action_token(subject: str | int, name: str, args: dict) -> str:
     now = int(time.time())
     claims = {
-        "sub": employee_id,
+        "sub": str(subject),
         "tool": name,
         "args": args,
         "iss": ACTION_ISSUER,

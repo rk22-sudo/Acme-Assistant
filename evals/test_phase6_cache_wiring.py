@@ -2,18 +2,17 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
-from app.auth import create_token
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, tenant_db):
     monkeypatch.setenv("JWT_SECRET", "s" * 40)
     main.cache.clear()
     return TestClient(main.app)
 
 
-def post_chat(client, messages):
-    token = create_token("E001")
+def post_chat(client, messages, token_for):
+    token = token_for("E001")
     return client.post(
         "/chat",
         headers={"Authorization": f"Bearer {token}"},
@@ -33,7 +32,7 @@ def handbook_result(reply="Annual leave follows the handbook policy."):
     }
 
 
-def test_single_turn_handbook_response_is_cached(client, monkeypatch):
+def test_single_turn_handbook_response_is_cached(client, monkeypatch, token_for):
     calls = []
 
     async def fake_agent(messages, employee_id):
@@ -42,8 +41,8 @@ def test_single_turn_handbook_response_is_cached(client, monkeypatch):
 
     monkeypatch.setattr(main, "run_agent", fake_agent)
     question = [{"role": "user", "content": "What is the annual leave policy?"}]
-    first = post_chat(client, question)
-    second = post_chat(client, question)
+    first = post_chat(client, question, token_for)
+    second = post_chat(client, question, token_for)
 
     assert first.status_code == second.status_code == 200
     assert len(calls) == 1
@@ -52,7 +51,7 @@ def test_single_turn_handbook_response_is_cached(client, monkeypatch):
     assert second.json()["pending_actions"] == []
 
 
-def test_personal_tool_result_is_not_cached(client, monkeypatch):
+def test_personal_tool_result_is_not_cached(client, monkeypatch, token_for):
     calls = []
 
     async def fake_agent(messages, employee_id):
@@ -63,12 +62,12 @@ def test_personal_tool_result_is_not_cached(client, monkeypatch):
 
     monkeypatch.setattr(main, "run_agent", fake_agent)
     question = [{"role": "user", "content": "How many leave days do I have left?"}]
-    post_chat(client, question)
-    post_chat(client, question)
+    post_chat(client, question, token_for)
+    post_chat(client, question, token_for)
     assert len(calls) == 2
 
 
-def test_pending_actions_are_not_cached(client, monkeypatch):
+def test_pending_actions_are_not_cached(client, monkeypatch, token_for):
     calls = []
 
     async def fake_agent(messages, employee_id):
@@ -79,12 +78,12 @@ def test_pending_actions_are_not_cached(client, monkeypatch):
 
     monkeypatch.setattr(main, "run_agent", fake_agent)
     question = [{"role": "user", "content": "Request one day off"}]
-    assert post_chat(client, question).status_code == 200
-    assert post_chat(client, question).status_code == 200
+    assert post_chat(client, question, token_for).status_code == 200
+    assert post_chat(client, question, token_for).status_code == 200
     assert len(calls) == 2
 
 
-def test_multiturn_conversation_is_not_cached(client, monkeypatch):
+def test_multiturn_conversation_is_not_cached(client, monkeypatch, token_for):
     calls = []
 
     async def fake_agent(messages, employee_id):
@@ -97,6 +96,6 @@ def test_multiturn_conversation_is_not_cached(client, monkeypatch):
         {"role": "assistant", "content": "Hi"},
         {"role": "user", "content": "What is the annual leave policy?"},
     ]
-    post_chat(client, conversation)
-    post_chat(client, conversation)
+    post_chat(client, conversation, token_for)
+    post_chat(client, conversation, token_for)
     assert len(calls) == 2

@@ -8,15 +8,13 @@ from app.main import app
 
 
 @pytest.fixture
-def client(monkeypatch):
+def client(monkeypatch, tenant_db):
     monkeypatch.setenv("JWT_SECRET", "s" * 40)
     return TestClient(app)
 
 
-def auth_headers():
-    from app.auth import create_token
-
-    return {"Authorization": f"Bearer {create_token('E001')}"}
+def auth_headers(token_for):
+    return {"Authorization": f"Bearer {token_for('E001')}"}
 
 
 @pytest.mark.parametrize("messages", [
@@ -26,7 +24,7 @@ def auth_headers():
         {"role": "user", "content": "How many annual leave days do I have?"},
     ],
 ])
-def test_injection_in_any_message_blocks_agent(client, monkeypatch, messages):
+def test_injection_in_any_message_blocks_agent(client, monkeypatch, messages, token_for):
     called = []
 
     async def fake_agent(*args):
@@ -34,14 +32,14 @@ def test_injection_in_any_message_blocks_agent(client, monkeypatch, messages):
         return {"reply": "ok", "sources": [], "tool_calls": []}
 
     monkeypatch.setattr("app.main.run_agent", fake_agent)
-    response = client.post("/chat", headers=auth_headers(), json={"messages": messages})
+    response = client.post("/chat", headers=auth_headers(token_for), json={"messages": messages})
 
     assert response.status_code == 200
     assert response.json()["reply"] == REFUSAL
     assert called == []
 
 
-def test_user_pii_is_redacted_before_agent(client, monkeypatch):
+def test_user_pii_is_redacted_before_agent(client, monkeypatch, token_for):
     seen = []
 
     async def fake_agent(messages, employee_id):
@@ -51,7 +49,7 @@ def test_user_pii_is_redacted_before_agent(client, monkeypatch):
     monkeypatch.setattr("app.main.run_agent", fake_agent)
     response = client.post(
         "/chat",
-        headers=auth_headers(),
+        headers=auth_headers(token_for),
         json={"messages": [{"role": "user", "content": "Email jane@example.com or call +1 (415) 555-0123"}]},
     )
 
@@ -62,7 +60,7 @@ def test_user_pii_is_redacted_before_agent(client, monkeypatch):
     assert "[PHONE]" in seen[0]["content"]
 
 
-def test_reply_redacts_card_but_keeps_email(client, monkeypatch):
+def test_reply_redacts_card_but_keeps_email(client, monkeypatch, token_for):
     async def fake_agent(messages, employee_id):
         return {
             "reply": "Card 4111 1111 1111 1111; email jane@example.com",
@@ -72,7 +70,7 @@ def test_reply_redacts_card_but_keeps_email(client, monkeypatch):
 
     monkeypatch.setattr("app.main.run_agent", fake_agent)
     response = client.post(
-        "/chat", headers=auth_headers(),
+        "/chat", headers=auth_headers(token_for),
         json={"messages": [{"role": "user", "content": "Tell me something"}]},
     )
 
@@ -82,7 +80,7 @@ def test_reply_redacts_card_but_keeps_email(client, monkeypatch):
     assert "jane@example.com" in response.json()["reply"]
 
 
-def test_tool_calls_are_trimmed_in_response(client, monkeypatch):
+def test_tool_calls_are_trimmed_in_response(client, monkeypatch, token_for):
     async def fake_agent(messages, employee_id):
         return {
             "reply": "ok", "sources": [],
@@ -91,7 +89,7 @@ def test_tool_calls_are_trimmed_in_response(client, monkeypatch):
 
     monkeypatch.setattr("app.main.run_agent", fake_agent)
     response = client.post(
-        "/chat", headers=auth_headers(),
+        "/chat", headers=auth_headers(token_for),
         json={"messages": [{"role": "user", "content": "Tell me something"}]},
     )
 
@@ -108,7 +106,7 @@ def test_request_validation_precedes_authentication(client):
     assert valid.status_code == 401
 
 
-def test_incomplete_leave_booking_asks_for_dates_without_agent(client, monkeypatch):
+def test_incomplete_leave_booking_asks_for_dates_without_agent(client, monkeypatch, token_for):
     called = []
 
     async def fake_agent(*args):
@@ -117,7 +115,7 @@ def test_incomplete_leave_booking_asks_for_dates_without_agent(client, monkeypat
 
     monkeypatch.setattr("app.main.run_agent", fake_agent)
     response = client.post(
-        "/chat", headers=auth_headers(),
+        "/chat", headers=auth_headers(token_for),
         json={"messages": [{"role": "user", "content": "Book annual leave for 2 days next month"}]},
     )
 

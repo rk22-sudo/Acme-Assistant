@@ -9,7 +9,6 @@ from app import agent, auth
 from app.main import app
 
 SECRET = "s" * 40
-client = TestClient(app)
 
 
 @pytest.fixture(autouse=True)
@@ -17,18 +16,25 @@ def secret(monkeypatch):
     monkeypatch.setenv("JWT_SECRET", SECRET)
 
 
-def headers(employee_id="E001"):
-    return {"Authorization": f"Bearer {auth.create_token(employee_id)}"}
+@pytest.fixture
+def client(tenant_db):
+    return TestClient(app)
 
 
-def test_action_token_roundtrip():
-    token = auth.create_action_token("E001", "request_leave", {"leave_type": "annual"})
+@pytest.fixture
+def headers(token_for):
+    return lambda employee_id="E001": {"Authorization": f"Bearer {token_for(employee_id)}"}
+
+
+def test_action_token_roundtrip(token_for):
+    user_id = auth.verify_token(token_for("E001"))
+    token = auth.create_action_token(user_id, "request_leave", {"leave_type": "annual"})
     assert auth.verify_action_token(token) == (
-        "E001", "request_leave", {"leave_type": "annual"}
+        user_id, "request_leave", {"leave_type": "annual"}
     )
 
 
-def test_chat_returns_confirmation_token_for_pending_action(monkeypatch):
+def test_chat_returns_confirmation_token_for_pending_action(client, headers, token_for, monkeypatch):
     async def fake_agent(messages, employee_id):
         return {
             "reply": "I queued the leave request for confirmation.",
@@ -53,12 +59,12 @@ def test_chat_returns_confirmation_token_for_pending_action(monkeypatch):
     assert action["name"] == "request_leave"
     assert "action_token" in action
     assert auth.verify_action_token(action["action_token"]) == (
-        "E001", "request_leave", action["args"]
+        auth.verify_token(token_for("E001")), "request_leave", action["args"]
     )
 
 
-def test_action_for_another_employee_is_forbidden(monkeypatch):
-    token = auth.create_action_token("E002", "request_leave", {})
+def test_action_for_another_employee_is_forbidden(client, headers, token_for, monkeypatch):
+    token = auth.create_action_token(auth.verify_token(token_for("E002")), "request_leave", {})
     called = []
 
     async def fake_execute(*args):
@@ -66,23 +72,21 @@ def test_action_for_another_employee_is_forbidden(monkeypatch):
         return {"status": "pending"}
 
     monkeypatch.setattr("app.main.execute_tool", fake_execute)
-    response = client.post(
-        "/chat/confirm", headers=headers("E001"), json={"action_token": token}
-    )
+    response = client.post("/chat/confirm", headers=headers("E001"), json={"action_token": token})
 
     assert response.status_code == 403
     assert called == []
 
 
-def test_login_token_is_not_an_action_token():
+def test_login_token_is_not_an_action_token(token_for):
     with pytest.raises(auth.AuthError):
-        auth.verify_action_token(auth.create_token("E001"))
+        auth.verify_action_token(token_for("E001"))
 
 
-def test_expired_action_token_is_rejected():
+def test_expired_action_token_is_rejected(token_for):
     token = jwt.encode(
         {
-            "sub": "E001", "tool": "request_leave", "args": {},
+            "sub": auth.verify_token(token_for("E001")), "tool": "request_leave", "args": {},
             "iss": auth.ACTION_ISSUER, "exp": int(time.time()) - 1,
         },
         SECRET,
@@ -92,14 +96,14 @@ def test_expired_action_token_is_rejected():
         auth.verify_action_token(token)
 
 
-def test_tampered_action_token_is_rejected():
-    token = auth.create_action_token("E001", "request_leave", {})
+def test_tampered_action_token_is_rejected(token_for):
+    token = auth.create_action_token(auth.verify_token(token_for("E001")), "request_leave", {})
     changed = token[:-1] + ("a" if token[-1] != "a" else "b")
     with pytest.raises(auth.AuthError):
         auth.verify_action_token(changed)
 
 
-def test_confirm_executes_once_per_request(monkeypatch):
+def test_confirm_executes_once_per_request(client, headers, token_for, monkeypatch):
     calls = []
 
     async def fake_execute(name, args, employee_id):
@@ -107,7 +111,7 @@ def test_confirm_executes_once_per_request(monkeypatch):
         return {"ok": True}
 
     monkeypatch.setattr("app.main.execute_tool", fake_execute)
-    token = auth.create_action_token("E001", "request_leave", {"leave_type": "annual"})
+    token = auth.create_action_token(auth.verify_token(token_for("E001")), "request_leave", {"leave_type": "annual"})
     for _ in range(2):
         response = client.post(
             "/chat/confirm", headers=headers(), json={"action_token": token}
@@ -126,8 +130,8 @@ def test_execute_tool_rejects_unknown_name():
         anyio.run(agent.execute_tool, "get_leave_balance", {}, "E001")
 
 
-def test_confirm_endpoint_rejects_unknown_tool():
-    token = auth.create_action_token("E001", "get_leave_balance", {})
+def test_confirm_endpoint_rejects_unknown_tool(client, headers, token_for):
+    token = auth.create_action_token(auth.verify_token(token_for("E001")), "get_leave_balance", {})
     response = client.post(
         "/chat/confirm", headers=headers(), json={"action_token": token}
     )
