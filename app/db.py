@@ -72,6 +72,24 @@ class Membership(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow_naive)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
+DEFAULT_ANNUAL_DAYS = 20
+DEFAULT_SICK_DAYS = 10
+
+
+class LeaveAllowance(Base):
+    __tablename__ = "leave_allowances"
+    __table_args__ = (
+        CheckConstraint("annual_total >= 0 AND annual_total <= 365", name="ck_allowance_annual"),
+        CheckConstraint("sick_total >= 0 AND sick_total <= 365", name="ck_allowance_sick"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), nullable=False)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), unique=True, nullable=False)
+    annual_total: Mapped[int] = mapped_column(Integer, nullable=False)
+    sick_total: Mapped[int] = mapped_column(Integer, nullable=False)
+    manager_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow_naive)
 
 _engine: Engine | None = None
 _session_factory: sessionmaker | None = None

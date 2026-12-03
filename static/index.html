@@ -118,6 +118,8 @@ textarea{flex:1;border:0;outline:0;resize:none;background:transparent;color:var(
     <p>Join code: <strong id="join-code-display"></strong></p>
     <div id="approval-message" class="auth-msg" role="status" aria-live="polite"></div>
     <div id="members-table-wrap"></div>
+    <h3>Leave allowances</h3>
+    <div id="allowances-wrap"></div>
   </div>
 </section>
 <main id="chat" hidden><div class="col" id="col"></div></main>
@@ -166,8 +168,8 @@ async function loadCurrentUser(){
   const r=await fetch('/auth/me',{headers:{Authorization:'Bearer '+token}});
   if(!r.ok)throw new Error('Your session is no longer active. Please log in again.');
   enterApp(await r.json())}
-async function api(path,body){
-  const options={method:body===undefined?'GET':'POST',headers:{Authorization:'Bearer '+token}};
+async function api(path,body,method){
+  const options={method:method||(body===undefined?'GET':'POST'),headers:{Authorization:'Bearer '+token}};
   if(body!==undefined){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body)}
   const r=await fetch(path,options);
   if(r.status===401||r.status===403){showAuth('Your session is no longer active. Please log in again.');throw new Error('Please log in again.')}
@@ -217,8 +219,29 @@ async function loadApprovals(){
       if(member.status!=='revoked'&&member.email!==currentUser.email){
         const revoke=document.createElement('button');revoke.className='btn sec';revoke.textContent='Revoke';revoke.onclick=async()=>{try{await api('/company/members/'+member.user_id+'/revoke',{});await loadApprovals()}catch(err){message.textContent=err.message}};actions.append(revoke)}
       row.append(email,roleCell,status,actions);body.append(row)}
-    table.append(body);const wrap=$('#members-table-wrap');wrap.replaceChildren(table);message.textContent=''
+    table.append(body);const wrap=$('#members-table-wrap');wrap.replaceChildren(table);await loadAllowances();message.textContent=''
   }catch(err){message.textContent=err.message}}
+async function loadAllowances(){
+  const message=$('#approval-message'),data=await api('/company/allowances');
+  const bosses=data.members.filter(m=>m.role==='manager'||m.role==='hr_admin');
+  const table=document.createElement('table'),head=document.createElement('tr');
+  for(const t of ['Email','Role','Annual days','Sick days','Manager','']){const th=document.createElement('th');th.textContent=t;head.append(th)}
+  const thead=document.createElement('thead');thead.append(head);table.append(thead);const tbody=document.createElement('tbody');
+  for(const m of data.members){
+    const row=document.createElement('tr');
+    const cell=(node)=>{const td=document.createElement('td');td.append(node);row.append(td)};
+    const text=s=>document.createTextNode(s);
+    const num=v=>{const i=document.createElement('input');i.type='number';i.min=0;i.max=365;i.value=v;i.style.width='70px';return i};
+    const annual=num(m.annual_total),sick=num(m.sick_total),mgr=document.createElement('select');
+    const none=document.createElement('option');none.value='';none.textContent='(none)';mgr.append(none);
+    for(const b of bosses){if(b.user_id===m.user_id)continue;const o=document.createElement('option');o.value=b.user_id;o.textContent=b.email;mgr.append(o)}
+    mgr.value=m.manager_user_id==null?'':String(m.manager_user_id);
+    const save=document.createElement('button');save.className='btn';save.textContent='Save';
+    save.onclick=async()=>{try{await api('/company/members/'+m.user_id+'/allowance',
+      {annual_total:+annual.value,sick_total:+sick.value,manager_user_id:mgr.value?+mgr.value:null},'PUT');
+      message.classList.add('ok');message.textContent='Saved '+m.email;await loadAllowances()}catch(e){message.classList.remove('ok');message.textContent=e.message}};
+    cell(text(m.email+(m.is_default?' (defaults)':'')));cell(text(m.role));cell(annual);cell(sick);cell(mgr);cell(save);tbody.append(row)}
+  table.append(tbody);$('#allowances-wrap').replaceChildren(table)}
 
 function empty(){col.innerHTML='';const e=el('div','empty','<h1>How can I help?</h1><p>Ask about GitLab’s public handbook, or your own leave and tickets.</p>');
   const g=el('div','sugs');SUGS.forEach(([t,q])=>{const b=el('button','sug',`<b>${t}</b><small>${esc(q)}</small>`);b.onclick=()=>ask(q);g.append(b)});

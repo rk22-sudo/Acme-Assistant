@@ -5,7 +5,7 @@ import secrets
 
 import anyio
 from fastapi import APIRouter, Header, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from typing import Literal
@@ -254,6 +254,78 @@ async def register(req: RegisterRequest):
         "join_code": join_code,
     }
 
+class AllowanceRequest(BaseModel):
+    annual_total: int = Field(ge=0, le=365)
+    sick_total: int = Field(ge=0, le=365)
+    manager_user_id: int | None = None
+
+
+def _list_allowances(authorization: str | None) -> dict:
+    with db.session_scope() as session:
+        user, membership = _active_caller(session, authorization)
+        if not authz.can_manage_members(_caller_data(user, membership)):
+            raise HTTPException(status_code=403, detail="HR admin access is required")
+        rows = session.execute(
+            select(db.User, db.Membership, db.LeaveAllowance)
+            .join(db.Membership, db.Membership.user_id == db.User.id)
+            .outerjoin(db.LeaveAllowance, db.LeaveAllowance.user_id == db.User.id)
+            .where(db.Membership.company_id == membership.company_id, db.Membership.status == "active")
+            .order_by(db.User.id)
+        ).all()
+        return {
+            "defaults": {"annual_total": db.DEFAULT_ANNUAL_DAYS, "sick_total": db.DEFAULT_SICK_DAYS},
+            "members": [
+                {
+                    "user_id": u.id, "email": u.email, "role": m.role,
+                    "annual_total": a.annual_total if a else db.DEFAULT_ANNUAL_DAYS,
+                    "sick_total": a.sick_total if a else db.DEFAULT_SICK_DAYS,
+                    "manager_user_id": a.manager_user_id if a else None,
+                    "is_default": a is None,
+                }
+                for u, m, a in rows
+            ],
+        }
+
+
+def _set_allowance(authorization: str | None, target_user_id: int, body: AllowanceRequest) -> dict:
+    with db.session_scope() as session:
+        user, membership = _active_caller(session, authorization)
+        if not authz.can_manage_members(_caller_data(user, membership)):
+            raise HTTPException(status_code=403, detail="HR admin access is required")
+        target = session.scalar(select(db.Membership).where(
+            db.Membership.user_id == target_user_id,
+            db.Membership.company_id == membership.company_id,
+        ))
+        if target is None:
+            raise HTTPException(status_code=404, detail="Member not found")
+        if target.status != "active":
+            raise HTTPException(status_code=409, detail="Only active members have leave allowances")
+        if body.manager_user_id is not None:
+            if body.manager_user_id == target_user_id:
+                raise HTTPException(status_code=422, detail="A person cannot be their own manager")
+            boss = session.scalar(select(db.Membership).where(
+                db.Membership.user_id == body.manager_user_id,
+                db.Membership.company_id == membership.company_id,
+                db.Membership.status == "active",
+                db.Membership.role.in_(("manager", "hr_admin")),
+            ))
+            if boss is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Manager must be an active manager or HR admin in your company",
+                )
+        row = session.scalar(select(db.LeaveAllowance).where(db.LeaveAllowance.user_id == target_user_id))
+        if row is None:
+            row = db.LeaveAllowance(user_id=target_user_id, company_id=membership.company_id)
+            session.add(row)
+        row.annual_total = body.annual_total
+        row.sick_total = body.sick_total
+        row.manager_user_id = body.manager_user_id
+        row.updated_at = db._utcnow_naive()
+        return {
+            "user_id": target_user_id, "annual_total": row.annual_total,
+            "sick_total": row.sick_total, "manager_user_id": row.manager_user_id,
+        }
 
 @router.post("/auth/login")
 async def login(req: LoginRequest):
@@ -290,3 +362,12 @@ async def approve_company_member(
 @router.post("/company/members/{user_id}/revoke")
 async def revoke_company_member(user_id: int, authorization: str | None = Header(default=None)):
     return await anyio.to_thread.run_sync(_revoke_member, authorization, user_id)
+
+@router.get("/company/allowances")
+async def list_allowances(authorization: str | None = Header(default=None)):
+    return await anyio.to_thread.run_sync(_list_allowances, authorization)
+
+
+@router.put("/company/members/{user_id}/allowance")
+async def set_allowance(user_id: int, body: AllowanceRequest, authorization: str | None = Header(default=None)):
+    return await anyio.to_thread.run_sync(_set_allowance, authorization, user_id, body)    
