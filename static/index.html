@@ -107,6 +107,7 @@ textarea{flex:1;border:0;outline:0;resize:none;background:transparent;color:var(
       <label>Account type<select id="register-type"><option value="create">Create a company</option><option value="join">Join with a code</option></select></label>
       <label id="company-name-row">Company name<input id="company-name" type="text" maxlength="200"></label>
       <label id="join-code-row" hidden>Join code<input id="join-code" type="text" maxlength="32" autocomplete="off"></label>
+      <label id="join-emp-row" hidden>Employee ID (optional, your HR admin confirms it)<input id="join-emp" type="text" maxlength="20" autocomplete="off"></label>
       <button class="btn" type="submit">Create account</button>
     </form>
     <div id="auth-message" class="auth-msg" role="status" aria-live="polite"></div>
@@ -178,7 +179,7 @@ async function api(path,body,method){
 
 $('#login-tab').onclick=()=>setAuthTab('login');$('#register-tab').onclick=()=>setAuthTab('register');
 $('#register-type').onchange=()=>{
-  const create=$('#register-type').value==='create';$('#company-name-row').hidden=!create;$('#join-code-row').hidden=create;
+  const create=$('#register-type').value==='create';$('#company-name-row').hidden=!create;$('#join-code-row').hidden=create;$('#join-emp-row').hidden=create;
   $('#company-name').required=create;$('#join-code').required=!create};
 $('#register-type').dispatchEvent(new Event('change'));
 $('#login-form').onsubmit=async e=>{
@@ -193,8 +194,10 @@ $('#register-form').onsubmit=async e=>{
   e.preventDefault();authMessage('Creating account…',true);
   const create=$('#register-type').value==='create',body={email:$('#register-email').value,password:$('#register-password').value};
   body[create?'company_name':'join_code']=$('#'+(create?'company-name':'join-code')).value;
+  if(!create&&$('#join-emp').value.trim())body.employee_id=$('#join-emp').value.trim();
   const response=await fetch('/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   let data={};try{data=await response.json()}catch{}
+  if(response.status===409){authMessage('That email is already registered. If your access was revoked, choose "Join with a code" and enter a join code with your existing password to request access again.');return}
   if(!response.ok){authMessage(data.detail||'Registration failed');return}
   if(data.status==='pending'){authMessage("Waiting for approval by your company's HR admin",true);return}
   token=data.access_token;sessionStorage.token=token;
@@ -207,25 +210,26 @@ async function loadApprovals(){
   try{
     const data=await api('/company/members');$('#join-code-display').textContent=data.join_code;
     const table=document.createElement('table'),head=document.createElement('thead'),headRow=document.createElement('tr');
-    for(const title of ['Email','Role','Status','Actions']){const th=document.createElement('th');th.textContent=title;headRow.append(th)}
+    for(const title of ['Email','Employee ID','Role','Status','Actions']){const th=document.createElement('th');th.textContent=title;headRow.append(th)}
     head.append(headRow);table.append(head);const body=document.createElement('tbody');
     for(const member of data.members){
-      const row=document.createElement('tr'),email=document.createElement('td'),roleCell=document.createElement('td'),status=document.createElement('td'),actions=document.createElement('td');
-      email.textContent=member.email;roleCell.textContent=member.role;status.textContent=member.status;actions.className='approval-actions';
+      const row=document.createElement('tr'),email=document.createElement('td'),empCell=document.createElement('td'),roleCell=document.createElement('td'),status=document.createElement('td'),actions=document.createElement('td');
+      email.textContent=member.email;empCell.textContent=member.employee_id||(member.requested_employee_id?'requested: '+member.requested_employee_id:'-');roleCell.textContent=member.role;status.textContent=member.status;actions.className='approval-actions';
       if(member.status==='pending'){
         const role=document.createElement('select');for(const value of ['employee','manager']){const option=document.createElement('option');option.value=value;option.textContent=value;role.append(option)}
-        const approve=document.createElement('button');approve.className='btn';approve.textContent='Approve';approve.onclick=async()=>{try{await api('/company/members/'+member.user_id+'/approve',{role:role.value});await loadApprovals()}catch(err){message.textContent=err.message}};
-        actions.append(role,approve)}
+        const emp=document.createElement('input');emp.type='text';emp.maxLength=20;emp.placeholder='auto';emp.style.width='90px';emp.value=member.requested_employee_id||'';
+        const approve=document.createElement('button');approve.className='btn';approve.textContent='Approve';approve.onclick=async()=>{try{await api('/company/members/'+member.user_id+'/approve',{role:role.value,employee_id:emp.value.trim()||null});await loadApprovals()}catch(err){message.textContent=err.message}};
+        actions.append(role,emp,approve)}
       if(member.status!=='revoked'&&member.email!==currentUser.email){
         const revoke=document.createElement('button');revoke.className='btn sec';revoke.textContent='Revoke';revoke.onclick=async()=>{try{await api('/company/members/'+member.user_id+'/revoke',{});await loadApprovals()}catch(err){message.textContent=err.message}};actions.append(revoke)}
-      row.append(email,roleCell,status,actions);body.append(row)}
+      row.append(email,empCell,roleCell,status,actions);body.append(row)}
     table.append(body);const wrap=$('#members-table-wrap');wrap.replaceChildren(table);await loadAllowances();message.textContent=''
   }catch(err){message.textContent=err.message}}
 async function loadAllowances(){
   const message=$('#approval-message'),data=await api('/company/allowances');
   const bosses=data.members.filter(m=>m.role==='manager'||m.role==='hr_admin');
   const table=document.createElement('table'),head=document.createElement('tr');
-  for(const t of ['Email','Role','Annual days','Sick days','Manager','']){const th=document.createElement('th');th.textContent=t;head.append(th)}
+  for(const t of ['Email','Employee ID','Role','Annual days','Sick days','Manager','']){const th=document.createElement('th');th.textContent=t;head.append(th)}
   const thead=document.createElement('thead');thead.append(head);table.append(thead);const tbody=document.createElement('tbody');
   for(const m of data.members){
     const row=document.createElement('tr');
@@ -233,14 +237,15 @@ async function loadAllowances(){
     const text=s=>document.createTextNode(s);
     const num=v=>{const i=document.createElement('input');i.type='number';i.min=0;i.max=365;i.value=v;i.style.width='70px';return i};
     const annual=num(m.annual_total),sick=num(m.sick_total),mgr=document.createElement('select');
+    const empid=document.createElement('input');empid.type='text';empid.maxLength=20;empid.value=m.employee_id||'';empid.style.width='90px';
     const none=document.createElement('option');none.value='';none.textContent='(none)';mgr.append(none);
     for(const b of bosses){if(b.user_id===m.user_id)continue;const o=document.createElement('option');o.value=b.user_id;o.textContent=b.email;mgr.append(o)}
     mgr.value=m.manager_user_id==null?'':String(m.manager_user_id);
     const save=document.createElement('button');save.className='btn';save.textContent='Save';
     save.onclick=async()=>{try{await api('/company/members/'+m.user_id+'/allowance',
-      {annual_total:+annual.value,sick_total:+sick.value,manager_user_id:mgr.value?+mgr.value:null},'PUT');
+      {annual_total:+annual.value,sick_total:+sick.value,manager_user_id:mgr.value?+mgr.value:null,employee_id:empid.value.trim()||null},'PUT');
       message.classList.add('ok');message.textContent='Saved '+m.email;await loadAllowances()}catch(e){message.classList.remove('ok');message.textContent=e.message}};
-    cell(text(m.email+(m.is_default?' (defaults)':'')));cell(text(m.role));cell(annual);cell(sick);cell(mgr);cell(save);tbody.append(row)}
+    cell(text(m.email+(m.is_default?' (defaults)':'')));cell(empid);cell(text(m.role));cell(annual);cell(sick);cell(mgr);cell(save);tbody.append(row)}
   table.append(tbody);$('#allowances-wrap').replaceChildren(table)}
 
 function empty(){col.innerHTML='';const e=el('div','empty','<h1>How can I help?</h1><p>Ask about GitLab’s public handbook, or your own leave and tickets.</p>');

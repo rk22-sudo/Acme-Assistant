@@ -99,7 +99,7 @@ def test_approved_member_can_log_in(client):
         f"/company/members/{pending}/approve", headers=headers(admin), json={"role": "manager"},
     )
     assert approved.status_code == 200
-    assert approved.json() == {"user_id": pending, "role": "manager", "status": "active"}
+    assert approved.json() == {"user_id": pending, "role": "manager", "status": "active", "employee_id": "E001"}
     login = client.post("/auth/login", json={"email": "pending@example.test", "password": "member password"})
     assert login.status_code == 200 and auth.verify_token(login.json()["access_token"]) == str(pending)
 

@@ -181,6 +181,8 @@ async def chat_endpoint(
     # conversations consistently return 422, even when unauthenticated.
     principal = await current_principal(authorization)
     employee_id = principal.employee_id
+    if employee_id is not None and not await anyio.to_thread.run_sync(_is_demo_company, principal):
+        employee_id = None  # only the seeded demo company has HR data until Phase 10.2
     obs.note(employee_id=str(principal.user_id), company_id=principal.company_id)
 
     messages = [m.model_dump() for m in req.messages]
@@ -277,7 +279,7 @@ async def confirm_chat_action(
         raise HTTPException(status_code=400, detail="Invalid or expired action token") from exc
     if action_user_id != str(principal.user_id):
         raise HTTPException(status_code=403, detail="Action belongs to another employee")
-    if principal.employee_id is None:
+    if principal.employee_id is None or not await anyio.to_thread.run_sync(_is_demo_company, principal):
         raise HTTPException(status_code=400, detail="HR actions are unavailable for this account")
     try:
         result = await execute_tool(name, args, principal.employee_id)
