@@ -15,12 +15,14 @@ def test_handbook_cache_is_scoped_to_company(tenant_db, token_for, monkeypatch):
         session.add(db.Membership(
             user_id=user.id, company_id=company.id, role="employee", status="active",
         ))
+        second_id = user.id
         second_token = auth.create_token(str(user.id))
+    first_id = int(auth.verify_token(token_for("E001")))
 
     calls = []
 
-    async def fake_agent(messages, employee_id, **kwargs):
-        calls.append((employee_id, kwargs))
+    async def fake_agent(messages, user_id, **kwargs):
+        calls.append((user_id, kwargs))
         return {
             "reply": "A handbook answer [1].",
             "sources": [{
@@ -41,6 +43,6 @@ def test_handbook_cache_is_scoped_to_company(tenant_db, token_for, monkeypatch):
 
     assert first.status_code == second.status_code == third.status_code == 200
     assert len(calls) == 2
-    assert calls[0][0] == "E001"
-    assert calls[1] == (None, {"hr_tools": False})
+    assert calls[0] == (first_id, {})
+    assert calls[1] == (second_id, {})
     assert third.json()["tool_calls"] == []

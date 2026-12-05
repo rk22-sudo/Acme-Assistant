@@ -106,8 +106,8 @@ def test_tampered_action_token_is_rejected(token_for):
 def test_confirm_executes_once_per_request(client, headers, token_for, monkeypatch):
     calls = []
 
-    async def fake_execute(name, args, employee_id):
-        calls.append((name, args, employee_id))
+    async def fake_execute(name, args, user_id):
+        calls.append((name, args, user_id))
         return {"ok": True}
 
     monkeypatch.setattr("app.main.execute_tool", fake_execute)
@@ -119,9 +119,10 @@ def test_confirm_executes_once_per_request(client, headers, token_for, monkeypat
         assert response.status_code == 200
         assert response.json() == {"result": {"ok": True}}
 
+        uid = int(auth.verify_token(token_for("E001")))
     assert calls == [
-        ("request_leave", {"leave_type": "annual"}, "E001"),
-        ("request_leave", {"leave_type": "annual"}, "E001"),
+        ("request_leave", {"leave_type": "annual"}, uid),
+        ("request_leave", {"leave_type": "annual"}, uid),
     ]
 
 

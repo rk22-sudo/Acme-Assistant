@@ -1,6 +1,5 @@
-"""Create or update the synthetic GitLab handbook demo tenant."""
+"""Create or update the synthetic GitLab handbook demo tenant (accounts plus HR data)."""
 
-import json
 import os
 from pathlib import Path
 import secrets
@@ -9,6 +8,7 @@ import sys
 from sqlalchemy import select
 
 from app import db
+from app.demo_data import load_employees, seed_hr_data
 from app.passwords import hash_password
 
 COMPANY_NAME = "GitLab Handbook Demo"
@@ -20,8 +20,8 @@ def main() -> int:
         print("Set DEMO_PASSWORD to a value of at least 10 characters.", file=sys.stderr)
         return 2
 
-    employees_path = Path(__file__).resolve().parent.parent / "data" / "synthetic" / "employees.json"
-    employees = json.loads(employees_path.read_text(encoding="utf-8"))
+    employees = load_employees()
+    user_ids: dict[str, int] = {}
     with db.session_scope() as session:
         companies = session.scalars(select(db.Company).where(db.Company.name == COMPANY_NAME)).all()
         if len(companies) > 1:
@@ -50,11 +50,15 @@ def main() -> int:
             membership.role = employee["role"]
             membership.status = "active"
             membership.employee_id = employee["id"]
+            user_ids[employee["id"]] = user.id
 
+        session.flush()
+        seed_hr_data(session, company.id, user_ids, employees)
         join_code = company.join_code
 
     print(f"Demo company: {COMPANY_NAME}")
     print(f"Join code: {join_code}")
+    print(f"HR data seeded for {len(user_ids)} employees")
     return 0
 
 

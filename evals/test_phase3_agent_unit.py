@@ -9,15 +9,15 @@ def _tool(props, required):
     return SimpleNamespace(name="t", description="d", input_schema={"properties": props, "required": required})
 
 
-def test_employee_id_is_hidden_from_the_model():
-    d = to_declaration(_tool({"employee_id": {"type": "string"}, "leave_type": {"type": "string"}},
-                             ["employee_id", "leave_type"]))
-    assert "employee_id" not in d.parameters.properties
+def test_user_id_is_hidden_from_the_model():
+    d = to_declaration(_tool({"user_id": {"type": "integer"}, "leave_type": {"type": "string"}},
+                             ["user_id", "leave_type"]))
+    assert "user_id" not in d.parameters.properties
     assert d.parameters.required == ["leave_type"]
 
 
 def test_tool_with_only_identity_has_no_parameters():
-    assert to_declaration(_tool({"employee_id": {"type": "string"}}, ["employee_id"])).parameters is None
+    assert to_declaration(_tool({"user_id": {"type": "integer"}}, ["user_id"])).parameters is None
 
 
 def test_unsupported_argument_type_fails_loudly():
@@ -26,13 +26,14 @@ def test_unsupported_argument_type_fails_loudly():
 
 
 def test_model_supplied_identity_is_overwritten():
-    args = build_args("get_leave_balance", {"employee_id": "E002"}, {"get_leave_balance"}, "E001")
-    assert args == {"employee_id": "E001"}
+    args = build_args("get_leave_balance", {"user_id": 2}, {"get_leave_balance"}, 1)
+    assert args == {"user_id": 1}
 
 
 def test_identity_not_added_to_tools_that_do_not_take_it():
-    assert build_args("send_slack_message", {"channel": "general", "text": "hi"}, set(), "E001") == {
+    assert build_args("search_x", {"channel": "general", "text": "hi"}, set(), 1) == {
         "channel": "general", "text": "hi"}
+
 
 def test_leaf_unwraps_nested_exception_groups():
     inner = ValueError("boom")

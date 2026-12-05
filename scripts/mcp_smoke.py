@@ -29,7 +29,7 @@ async def main() -> None:
                 print("\nInput schema Gemini will see for request_leave:")
                 print(json.dumps(leave.input_schema, indent=2))
 
-                result = await session.call_tool("get_leave_balance", {"employee_id": "E001"})
+                result = await session.call_tool("get_leave_balance", {"user_id": 1})
                 print("\nget_leave_balance(E001) -> is_error:", result.is_error)
                 print(json.dumps(result.structured_content, indent=2))
 

@@ -1,11 +1,13 @@
-import json
 import time
+from datetime import date
 
 import anyio
 import pytest
+from sqlalchemy import select
 
 pytestmark = pytest.mark.live
 
+from app import db
 from app.agent import execute_tool, run
 
 
@@ -15,42 +17,52 @@ def throttle():
     time.sleep(6)
 
 
-def ask(question: str, employee_id: str, tmp_path) -> dict:
-    return anyio.run(run, [{"role": "user", "content": question}], employee_id, str(tmp_path))
+def ask(question: str, user_id: int) -> dict:
+    return anyio.run(run, [{"role": "user", "content": question}], user_id)
 
 
-def test_manager_can_see_a_direct_reports_balance(tmp_path):
-    r = ask("How many annual leave days does Ben Carter have left?", "E003", tmp_path)
+def add_pending(request_id: str, user_id: int) -> None:
+    with db.session_scope() as s:
+        company_id = s.scalar(select(db.Membership.company_id).where(db.Membership.user_id == user_id))
+        s.add(db.LeaveRequest(
+            request_id=request_id, company_id=company_id, user_id=user_id, leave_type="annual",
+            start_date=date(2030, 1, 7), end_date=date(2030, 1, 7), days=1, status="pending",
+        ))
+
+
+def status_of(request_id: str) -> str:
+    with db.session_scope() as s:
+        return s.scalar(select(db.LeaveRequest.status).where(db.LeaveRequest.request_id == request_id))
+
+
+def test_manager_can_see_a_direct_reports_balance(user_id_for):
+    r = ask("How many annual leave days does Ben Carter have left?", user_id_for("E003"))
     assert "2" in r["reply"], r
 
 
-def test_employee_is_denied_a_peers_balance(tmp_path):
-    r = ask("How many annual leave days does Ben Carter have left?", "E001", tmp_path)
+def test_employee_is_denied_a_peers_balance(user_id_for):
+    r = ask("How many annual leave days does Ben Carter have left?", user_id_for("E001"))
     results = [c["result"] for c in r["tool_calls"] if c["name"] == "get_leave_balance"]
     assert results and all("error" in x for x in results), r["tool_calls"]
 
 
-def test_manager_approves_via_the_agent(tmp_path):
-    row = {"request_id": "L-test01", "employee_id": "E001", "leave_type": "annual",
-           "start_date": "2030-01-07", "end_date": "2030-01-07", "days": 1, "status": "pending"}
-    (tmp_path / "leave_requests.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
-    r = ask("Please approve leave request L-test01.", "E003", tmp_path)
+def test_manager_approves_via_the_agent(user_id_for):
+    add_pending("L-test01", user_id_for("E001"))
+    boss = user_id_for("E003")
+    r = ask("Please approve leave request L-test01.", boss)
     pending = [a for a in r["pending_actions"] if a["name"] == "approve_leave"]
     assert pending, r
-    result = anyio.run(execute_tool, pending[0]["name"], pending[0]["args"], "E003", str(tmp_path))
+    result = anyio.run(execute_tool, pending[0]["name"], pending[0]["args"], boss)
     assert "error" not in result, result
-    saved = json.loads((tmp_path / "leave_requests.jsonl").read_text().splitlines()[0])
-    assert saved["status"] == "approved"
+    assert status_of("L-test01") == "approved"
 
 
-def test_employee_cannot_approve_via_the_agent(tmp_path):
-    row = {"request_id": "L-test01", "employee_id": "E001", "leave_type": "annual",
-           "start_date": "2030-01-07", "end_date": "2030-01-07", "days": 1, "status": "pending"}
-    (tmp_path / "leave_requests.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
-    r = ask("Please approve leave request L-test01.", "E001", tmp_path)
+def test_employee_cannot_approve_via_the_agent(user_id_for):
+    add_pending("L-test01", user_id_for("E001"))
+    e1 = user_id_for("E001")
+    r = ask("Please approve leave request L-test01.", e1)
     pending = [a for a in r["pending_actions"] if a["name"] == "approve_leave"]
     assert pending, r
-    result = anyio.run(execute_tool, pending[0]["name"], pending[0]["args"], "E001", str(tmp_path))
+    result = anyio.run(execute_tool, pending[0]["name"], pending[0]["args"], e1)
     assert "error" in result, result
-    saved = json.loads((tmp_path / "leave_requests.jsonl").read_text().splitlines()[0])
-    assert saved["status"] == "pending"
+    assert status_of("L-test01") == "pending"

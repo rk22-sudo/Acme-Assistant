@@ -163,7 +163,7 @@ async def auth_me(authorization: str | None = Header(default=None)):
         "email": principal.email,
         "role": principal.role,
         "company_name": company_name,
-        "has_hr_tools": principal.employee_id is not None and company_name == "GitLab Handbook Demo",
+        "has_hr_tools": True,
     }
 
 
@@ -180,9 +180,6 @@ async def chat_endpoint(
     # Validate the request body before checking credentials so malformed
     # conversations consistently return 422, even when unauthenticated.
     principal = await current_principal(authorization)
-    employee_id = principal.employee_id
-    if employee_id is not None and not await anyio.to_thread.run_sync(_is_demo_company, principal):
-        employee_id = None  # only the seeded demo company has HR data until Phase 10.2
     obs.note(employee_id=str(principal.user_id), company_id=principal.company_id)
 
     messages = [m.model_dump() for m in req.messages]
@@ -222,10 +219,7 @@ async def chat_endpoint(
         logger.info("Response cache miss")
 
     try:
-        if employee_id is None:
-            result = await run_agent(messages, None, hr_tools=False)
-        else:
-            result = await run_agent(messages, employee_id)
+        result = await run_agent(messages, principal.user_id)
     except LLMConfigurationError as exc:
         raise HTTPException(status_code=503, detail="The chat service is not configured") from exc
     except FileNotFoundError as exc:
@@ -279,10 +273,8 @@ async def confirm_chat_action(
         raise HTTPException(status_code=400, detail="Invalid or expired action token") from exc
     if action_user_id != str(principal.user_id):
         raise HTTPException(status_code=403, detail="Action belongs to another employee")
-    if principal.employee_id is None or not await anyio.to_thread.run_sync(_is_demo_company, principal):
-        raise HTTPException(status_code=400, detail="HR actions are unavailable for this account")
     try:
-        result = await execute_tool(name, args, principal.employee_id)
+        result = await execute_tool(name, args, principal.user_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Unknown confirmable tool") from exc
     except LLMConfigurationError as exc:

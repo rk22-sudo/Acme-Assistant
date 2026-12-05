@@ -119,16 +119,16 @@ def test_same_id_is_allowed_in_different_companies(client):
     assert emp_id_of(admin_a) == emp_id_of(admin_b) == "E001"
 
 
-def test_non_demo_member_with_an_id_gets_no_hr_tools(client, monkeypatch):
+def test_every_member_gets_hr_tools(client, monkeypatch):
     admin, _ = create_company(client)
     seen = []
 
-    async def fake_agent(messages, employee_id, **kwargs):
-        seen.append((employee_id, kwargs))
+    async def fake_agent(messages, user_id, **kwargs):
+        seen.append((user_id, kwargs))
         return {"reply": "ok", "sources": [], "tool_calls": [], "pending_actions": []}
 
     monkeypatch.setattr("app.main.run_agent", fake_agent)
     r = client.post("/chat", headers=hdr(admin),
                     json={"messages": [{"role": "user", "content": "What is the leave policy?"}]})
     assert r.status_code == 200
-    assert seen == [(None, {"hr_tools": False})]
+    assert seen == [(admin, {})]

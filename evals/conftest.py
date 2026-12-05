@@ -1,9 +1,6 @@
 import pytest
-import json
-from pathlib import Path
 
 from sqlalchemy import select
-from sqlalchemy.pool import StaticPool
 
 
 @pytest.fixture(autouse=True)
@@ -16,20 +13,22 @@ def clear_response_cache():
 
 
 @pytest.fixture
-def tenant_db(monkeypatch):
-    """Seed one isolated SQLite company with the synthetic demo directory."""
+def tenant_db(monkeypatch, tmp_path):
+    """Seed one isolated SQLite company with the synthetic demo directory and HR data.
+
+    A file database is used (not in-memory) so the MCP tool subprocess in live tests can open it too.
+    """
     from app import db
+    from app.demo_data import load_employees, seed_hr_data
     from app.passwords import hash_password
 
     monkeypatch.setenv("JWT_SECRET", "phase9-test-secret-" + "x" * 40)
-    engine = db.configure_engine(
-        "sqlite+pysqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
+    url = "sqlite+pysqlite:///" + (tmp_path / "tenant.db").as_posix()
+    monkeypatch.setenv("DATABASE_URL", url)  # inherited by the tool subprocess (see agent._server_params)
+    engine = db.configure_engine(url, connect_args={"check_same_thread": False})
     db.create_all()
-    employee_path = Path(__file__).resolve().parent.parent / "data" / "synthetic" / "employees.json"
-    employees = json.loads(employee_path.read_text(encoding="utf-8"))
+    employees = load_employees()
+    user_ids = {}
     with db.session_scope() as session:
         company = db.Company(name="GitLab Handbook Demo", join_code="PHASE9-DEMO-JOIN-CODE")
         session.add(company)
@@ -41,6 +40,7 @@ def tenant_db(monkeypatch):
             )
             session.add(user)
             session.flush()
+            user_ids[employee["id"]] = user.id
             session.add(db.Membership(
                 user_id=user.id,
                 company_id=company.id,
@@ -48,6 +48,8 @@ def tenant_db(monkeypatch):
                 status="active",
                 employee_id=employee["id"],
             ))
+        session.flush()
+        seed_hr_data(session, company.id, user_ids, employees)
     yield
     engine.dispose()
     db._engine = None
@@ -66,3 +68,18 @@ def token_for(tenant_db):
             return auth.create_token(str(membership.user_id))
 
     return create
+
+
+@pytest.fixture
+def user_id_for(tenant_db):
+    """Map a demo employee ID like 'E001' to its users.id."""
+    from app import db
+
+    def lookup(employee_id: str) -> int:
+        with db.session_scope() as session:
+            user_id = session.scalar(select(db.Membership.user_id).where(db.Membership.employee_id == employee_id))
+            if user_id is None:
+                raise LookupError(f"No demo membership for {employee_id}")
+            return user_id
+
+    return lookup

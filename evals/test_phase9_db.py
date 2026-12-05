@@ -29,8 +29,8 @@ def seed_company_and_user(session, email="owner@example.test"):
 
 
 def test_tables_create_on_sqlite(database):
-    assert set(db.Base.metadata.tables) == {"companies", "users", "memberships", "leave_allowances", "employee_id_requests"}
-    assert set(inspect(database).get_table_names()) == {"companies", "users", "memberships", "leave_allowances", "employee_id_requests"}
+    assert set(db.Base.metadata.tables) ==     {"companies", "users", "memberships", "leave_allowances", "employee_id_requests", "leave_requests", "tickets", "slack_messages"}
+    assert set(inspect(database).get_table_names()) ==     {"companies", "users", "memberships", "leave_allowances", "employee_id_requests", "leave_requests", "tickets", "slack_messages"}
 
 
 def test_email_is_unique(database):

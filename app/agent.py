@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import re
 import sys
 from contextlib import asynccontextmanager
@@ -22,9 +23,20 @@ from app.router import pick_model
 ROOT = Path(__file__).resolve().parent.parent
 MAX_ROUNDS = 5  # one extra round lets the model synthesize after a multi-query search
 TOP_K = 5
-IDENTITY_ARG = "employee_id"  # injected by us, never chosen by the model
+IDENTITY_ARG = "user_id"  # injected by us, never chosen by the model
 WRITE_TOOLS = {"request_leave", "approve_leave", "create_ticket", "send_slack_message"}
 logger = logging.getLogger(__name__)
+
+
+def _server_params() -> StdioServerParameters:
+    """The tool server is a separate process, so it must be told which database to use."""
+    url = os.getenv("DATABASE_URL")
+    return StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "app.mcp_server"],
+        cwd=str(ROOT),
+        env={"DATABASE_URL": url} if url else None,
+    )
 
 
 @asynccontextmanager
@@ -74,11 +86,11 @@ def to_declaration(tool) -> types.FunctionDeclaration:
     )
 
 
-def build_args(name: str, args: dict, takes_identity: set[str], employee_id: str) -> dict:
+def build_args(name: str, args: dict, takes_identity: set[str], identity: int) -> dict:
     """Drop anything the model supplied for identity, then inject the real one."""
     clean = {k: v for k, v in args.items() if k != IDENTITY_ARG}
     if name in takes_identity:
-        clean[IDENTITY_ARG] = employee_id
+        clean[IDENTITY_ARG] = identity
     return clean
 
 
@@ -120,27 +132,21 @@ def _leaf(exc: BaseException) -> BaseException:
     return exc
 
 
-async def run(
-    messages: list[dict], employee_id: str | None, state_dir: str | None = None, *, hr_tools: bool = True
-) -> dict:
-    if hr_tools and employee_id is None:
-        raise ValueError("employee_id is required when HR tools are enabled")
+async def run(messages: list[dict], user_id: int | None, *, hr_tools: bool = True) -> dict:
+    if hr_tools and user_id is None:
+        raise ValueError("user_id is required when HR tools are enabled")
     try:
-        return await _run(messages, employee_id, state_dir, hr_tools)
+        return await _run(messages, user_id, hr_tools)
     except BaseExceptionGroup as group:
         raise _leaf(group) from group
 
 
-async def execute_tool(name: str, args: dict, employee_id: str, state_dir: str | None = None) -> dict:
-    """Execute a confirmed write tool as the authenticated employee."""
+async def execute_tool(name: str, args: dict, user_id: int) -> dict:
+    """Execute a confirmed write tool as the authenticated user."""
     if name not in WRITE_TOOLS:
         raise ValueError(f"Tool is not a confirmable write: {name}")
-    env = {"HANDBOOK_STATE_DIR": state_dir} if state_dir else None
-    params = StdioServerParameters(
-        command=sys.executable, args=["-m", "app.mcp_server"], cwd=str(ROOT), env=env
-    )
     try:
-        async with stdio_client(params) as (read, write):
+        async with stdio_client(_server_params()) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
                 mcp_tools = (await session.list_tools()).tools
@@ -148,17 +154,13 @@ async def execute_tool(name: str, args: dict, employee_id: str, state_dir: str |
                     tool.name for tool in mcp_tools
                     if IDENTITY_ARG in tool.input_schema.get("properties", {})
                 }
-                raw = await session.call_tool(
-                    name, build_args(name, args, takes_identity, employee_id)
-                )
+                raw = await session.call_tool(name, build_args(name, args, takes_identity, user_id))
                 return _parse(raw)
     except BaseExceptionGroup as group:
         raise _leaf(group) from group
 
 
-async def _run(
-    messages: list[dict], employee_id: str | None, state_dir: str | None = None, hr_tools: bool = True
-) -> dict:
+async def _run(messages: list[dict], user_id: int | None, hr_tools: bool = True) -> dict:
     sources: list[dict] = []
     tool_calls: list[dict] = []
     pending: list[dict] = []
@@ -171,15 +173,12 @@ async def _run(
         for m in messages
     ]
 
-    env = {"HANDBOOK_STATE_DIR": state_dir} if state_dir else None
-    params = StdioServerParameters(
-        command=sys.executable, args=["-m", "app.mcp_server"], cwd=str(ROOT), env=env
-    )
+    params = _server_params()
     async with _optional_stdio(params, hr_tools) as (read, write):
         async with _optional_session(read, write, hr_tools) as session:
             mcp_tools = []
             if hr_tools:
-                assert session is not None and employee_id is not None
+                assert session is not None and user_id is not None
                 await session.initialize()
                 mcp_tools = (await session.list_tools()).tools
             takes_identity = {t.name for t in mcp_tools if IDENTITY_ARG in t.input_schema.get("properties", {})}
@@ -230,13 +229,13 @@ async def _run(
                         })
                         result = {"status": "awaiting_user_confirmation"}
                     else:
-                        if not hr_tools or session is None or employee_id is None:
+                        if not hr_tools or session is None or user_id is None:
                             result = {"error": "HR tools are not available for this account"}
                             tool_calls.append({"name": call.name, "args": args, "result": result})
                             parts.append(types.Part.from_function_response(name=call.name, response=result))
                             continue
                         try:
-                            raw = await session.call_tool(call.name, build_args(call.name, args, takes_identity, employee_id))
+                            raw = await session.call_tool(call.name, build_args(call.name, args, takes_identity, user_id))
                             result = _parse(raw)
                         except MCPError as exc:
                             result = {"error": str(exc)}
