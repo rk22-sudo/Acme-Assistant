@@ -29,9 +29,10 @@ def seed_company_and_user(session, email="owner@example.test"):
 
 
 def test_tables_create_on_sqlite(database):
-    assert set(db.Base.metadata.tables) ==     {"companies", "users", "memberships", "leave_allowances", "employee_id_requests", "leave_requests", "tickets", "slack_messages"}
-    assert set(inspect(database).get_table_names()) ==     {"companies", "users", "memberships", "leave_allowances", "employee_id_requests", "leave_requests", "tickets", "slack_messages"}
-
+    assert set(db.Base.metadata.tables) == {"companies", "users", "memberships", "leave_allowances", "employee_id_requests",
+     "leave_requests", "tickets", "slack_messages", "documents", "document_chunks"}
+    assert set(inspect(database).get_table_names()) ==         {"companies", "users", "memberships", "leave_allowances", "employee_id_requests",
+     "leave_requests", "tickets", "slack_messages", "documents", "document_chunks"}
 
 def test_email_is_unique(database):
     with db.session_scope() as session:

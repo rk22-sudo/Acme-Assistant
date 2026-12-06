@@ -1,10 +1,9 @@
 """Database models and lazy SQLAlchemy engine configuration."""
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import os
 from typing import Iterator
-from datetime import date, datetime, timezone
 
 from dotenv import load_dotenv
 from sqlalchemy import (
@@ -14,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     create_engine,
     text,
@@ -74,6 +74,7 @@ class Membership(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow_naive)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
+
 DEFAULT_ANNUAL_DAYS = 20
 DEFAULT_SICK_DAYS = 10
 
@@ -93,6 +94,7 @@ class LeaveAllowance(Base):
     manager_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow_naive)
 
+
 class EmployeeIdRequest(Base):
     __tablename__ = "employee_id_requests"
 
@@ -101,8 +103,6 @@ class EmployeeIdRequest(Base):
     requested_id: Mapped[str] = mapped_column(String(20), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow_naive)
 
-_engine: Engine | None = None
-_session_factory: sessionmaker | None = None
 
 class LeaveRequest(Base):
     __tablename__ = "leave_requests"
@@ -153,6 +153,41 @@ class SlackMessage(Base):
     channel: Mapped[str] = mapped_column(String(50), nullable=False)
     text: Mapped[str] = mapped_column(String(4000), nullable=False)
     sent_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow_naive)
+
+
+class Document(Base):
+    __tablename__ = "documents"
+    __table_args__ = (
+        Index("uq_documents_company_filename", "company_id", "filename", unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), nullable=False)
+    filename: Mapped[str] = mapped_column(String(200), nullable=False)
+    pages: Mapped[int] = mapped_column(Integer, nullable=False)
+    chunk_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    uploaded_by_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_utcnow_naive)
+
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+    __table_args__ = (
+        Index("ix_document_chunks_company", "company_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id"), nullable=False)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), nullable=False)
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    page: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(String(2000), nullable=False)
+    vector: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+
+
+_engine: Engine | None = None
+_session_factory: sessionmaker | None = None
 
 
 def configure_engine(url: str, **kwargs) -> Engine:

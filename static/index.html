@@ -121,6 +121,11 @@ textarea{flex:1;border:0;outline:0;resize:none;background:transparent;color:var(
     <div id="members-table-wrap"></div>
     <h3>Leave allowances</h3>
     <div id="allowances-wrap"></div>
+    <h3>Company documents</h3>
+    <p>Upload PDFs with selectable text (up to 5 MB and 50 pages). Chats for your company will search them.</p>
+    <p><input type="file" id="doc-file" accept="application/pdf,.pdf"> <button class="btn" id="doc-upload">Upload</button></p>
+    <div id="doc-message" class="auth-msg" role="status" aria-live="polite"></div>
+    <div id="docs-wrap"></div>
   </div>
 </section>
 <main id="chat" hidden><div class="col" id="col"></div></main>
@@ -197,7 +202,6 @@ $('#register-form').onsubmit=async e=>{
   if(!create&&$('#join-emp').value.trim())body.employee_id=$('#join-emp').value.trim();
   const response=await fetch('/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   let data={};try{data=await response.json()}catch{}
-  if(response.status===409){authMessage('That email is already registered. If your access was revoked, choose "Join with a code" and enter a join code with your existing password to request access again.');return}
   if(!response.ok){authMessage(data.detail||'Registration failed');return}
   if(data.status==='pending'){authMessage("Waiting for approval by your company's HR admin",true);return}
   token=data.access_token;sessionStorage.token=token;
@@ -223,7 +227,7 @@ async function loadApprovals(){
       if(member.status!=='revoked'&&member.email!==currentUser.email){
         const revoke=document.createElement('button');revoke.className='btn sec';revoke.textContent='Revoke';revoke.onclick=async()=>{try{await api('/company/members/'+member.user_id+'/revoke',{});await loadApprovals()}catch(err){message.textContent=err.message}};actions.append(revoke)}
       row.append(email,empCell,roleCell,status,actions);body.append(row)}
-    table.append(body);const wrap=$('#members-table-wrap');wrap.replaceChildren(table);await loadAllowances();message.textContent=''
+    table.append(body);const wrap=$('#members-table-wrap');wrap.replaceChildren(table);await loadAllowances();await loadDocuments();message.textContent=''
   }catch(err){message.textContent=err.message}}
 async function loadAllowances(){
   const message=$('#approval-message'),data=await api('/company/allowances');
@@ -248,6 +252,33 @@ async function loadAllowances(){
     cell(text(m.email+(m.is_default?' (defaults)':'')));cell(empid);cell(text(m.role));cell(annual);cell(sick);cell(mgr);cell(save);tbody.append(row)}
   table.append(tbody);$('#allowances-wrap').replaceChildren(table)}
 
+async function loadDocuments(){
+  const data=await api('/company/documents'),table=document.createElement('table'),head=document.createElement('tr');
+  for(const t of ['Document','Pages','Chunks','Uploaded','']){const th=document.createElement('th');th.textContent=t;head.append(th)}
+  const thead=document.createElement('thead');thead.append(head);table.append(thead);const tbody=document.createElement('tbody');
+  for(const d of data.documents){
+    const row=document.createElement('tr'),cell=v=>{const td=document.createElement('td');td.textContent=v;row.append(td);return td};
+    cell(d.filename);cell(d.pages);cell(d.chunks);cell(d.uploaded_at.slice(0,10));
+    const del=document.createElement('button');del.className='btn sec';del.textContent='Delete';
+    del.onclick=async()=>{if(!confirm('Delete '+d.filename+'?'))return;const m=$('#doc-message');
+      try{await api('/company/documents/'+d.document_id,undefined,'DELETE');m.classList.add('ok');m.textContent='Deleted '+d.filename;await loadDocuments()}
+      catch(e){m.classList.remove('ok');m.textContent=e.message}};
+    row.append(document.createElement('td'));row.lastChild.append(del);tbody.append(row)}
+  table.append(tbody);$('#docs-wrap').replaceChildren(table);
+  const l=data.limits;const note=document.createElement('p');note.textContent='Chunks used: '+l.chunks_used+' of '+l.max_chunks+'. Documents: '+data.documents.length+' of '+l.max_documents+'.';
+  $('#docs-wrap').append(note)}
+$('#doc-upload').onclick=async()=>{
+  const m=$('#doc-message'),file=$('#doc-file').files[0];m.classList.remove('ok');
+  if(!file){m.textContent='Choose a PDF first';return}
+  m.textContent='Uploading and indexing (this can take a few seconds)…';$('#doc-upload').disabled=true;
+  try{const r=await fetch('/company/documents?filename='+encodeURIComponent(file.name),{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/pdf'},body:file});
+    let d={};try{d=await r.json()}catch{}
+    if(r.status===401||r.status===403){showAuth('Your session is no longer active. Please log in again.');return}
+    if(!r.ok){m.textContent=d.detail||'Upload failed ('+r.status+')';return}
+    m.classList.add('ok');m.textContent='Stored '+d.filename+': '+d.chunks+' chunks'+(d.skipped_injection?', '+d.skipped_injection+' skipped as suspicious':'')+(Object.keys(d.redacted).length?', sensitive numbers redacted':'');
+    $('#doc-file').value='';await loadDocuments()}
+  catch(e){m.textContent=e.message}finally{$('#doc-upload').disabled=false}};
+
 function empty(){col.innerHTML='';const e=el('div','empty','<h1>How can I help?</h1><p>Ask about GitLab’s public handbook, or your own leave and tickets.</p>');
   const g=el('div','sugs');SUGS.forEach(([t,q])=>{const b=el('button','sug',`<b>${t}</b><small>${esc(q)}</small>`);b.onclick=()=>ask(q);g.append(b)});
   e.append(g);col.append(e)}
@@ -255,7 +286,7 @@ function addMsg(role,node){const m=el('div','msg '+role);m.append(el('div','av',
   const b=el('div','body');b.append(node);m.append(b);col.append(m);bottom();return b}
 
 function sources(b,list){if(!list.length)return;const w=el('div','srcs');
-  list.forEach(s=>{if(!/^https:\/\//.test(s.url))return;const a=el('a','src');a.id='s'+s.n+'-'+b.dataset.id;a.href=s.url;a.target='_blank';a.rel='noopener';
+  list.forEach(s=>{const link=/^https:\/\//.test(s.url);const a=el(link?'a':'div','src');a.id='s'+s.n+'-'+b.dataset.id;if(link){a.href=s.url;a.target='_blank';a.rel='noopener'}
     a.innerHTML='<b></b><span></span>';a.firstChild.textContent=s.n;a.lastChild.textContent=s.title+(s.heading?' › '+s.heading:'');a.title=s.title;w.append(a)});b.append(w);
   b.querySelectorAll('.cite').forEach(c=>{const s=list.find(x=>x.n==c.dataset.n);if(!s)return c.style.display='none';
     c.title=s.title+(s.heading?' › '+s.heading:'');

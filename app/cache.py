@@ -62,6 +62,11 @@ class ResponseCache:
     def clear(self):
         self._entries.clear()
 
+    def clear_scope(self, scope):
+        """Drop every entry cached for one scope (a company id), e.g. after its documents change."""
+        for key in [k for k, entry in self._entries.items() if entry.get("scope") == scope]:
+            del self._entries[key]
+
 
 def cacheable(result, message_count):
     # Personal answers must never be served to another user (RBAC).

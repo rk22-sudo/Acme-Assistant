@@ -1,4 +1,4 @@
-ï»¿fastapi
+ÿþï»¿fastapi
 uvicorn
 google-genai
 python-dotenv

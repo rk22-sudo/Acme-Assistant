@@ -13,7 +13,7 @@ from mcp import MCPError
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from app import auth
+from app import auth, documents
 from app.accounts import router as accounts_router
 from app import observability as obs
 from app.agent import execute_tool, run as run_agent
@@ -24,6 +24,7 @@ from app.llm import LLMConfigurationError
 
 app = FastAPI(title="Handbook Assistant")
 app.include_router(accounts_router)
+app.include_router(documents.router)
 logger = logging.getLogger(__name__)
 obs.setup_logging()
 try:
@@ -31,6 +32,7 @@ try:
 except ValueError:
     _cache_threshold = None
 cache = ResponseCache(threshold=_cache_threshold)
+documents.CHANGE_HOOKS.append(cache.clear_scope)
 _LEAVE_BOOKING = re.compile(r"^\s*(?:please\s+)?(?:book|request|schedule|take)\b.{0,60}\bleave\b", re.I | re.S)
 _ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 

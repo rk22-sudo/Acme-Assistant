@@ -9,9 +9,11 @@ from pathlib import Path
 
 import anyio
 from google.genai import types
+from sqlalchemy import select
 from mcp import ClientSession, MCPError, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from app import db
 from app import observability as obs
 from app.llm import MODEL, _get_client
 from app.guardrails import detect_injection
@@ -105,8 +107,15 @@ def _parse(result) -> dict:
     return parsed if isinstance(parsed, dict) else {"result": parsed}
 
 
-async def _search_handbook(query: str, sources: list[dict]) -> dict:
-    hits = await anyio.to_thread.run_sync(search, query, TOP_K)  # embedding call blocks, keep it off the loop
+def _company_id_for(user_id: int) -> int | None:
+    with db.session_scope() as session:
+        return session.scalar(select(db.Membership.company_id).where(
+            db.Membership.user_id == user_id, db.Membership.status == "active"))
+
+
+async def _search_handbook(query: str, sources: list[dict], company_id: int | None = None) -> dict:
+    args = (query, TOP_K) if company_id is None else (query, TOP_K, company_id)
+    hits = await anyio.to_thread.run_sync(search, *args)  # embedding call blocks, keep it off the loop
     out = []
     for h in hits:
         patterns = detect_injection(h["text"])
@@ -173,6 +182,7 @@ async def _run(messages: list[dict], user_id: int | None, hr_tools: bool = True)
         for m in messages
     ]
 
+    company_id = await anyio.to_thread.run_sync(_company_id_for, user_id) if user_id is not None else None
     params = _server_params()
     async with _optional_stdio(params, hr_tools) as (read, write):
         async with _optional_session(read, write, hr_tools) as session:
@@ -221,7 +231,7 @@ async def _run(messages: list[dict], user_id: int | None, hr_tools: bool = True)
                 for call in calls:
                     args = dict(call.args or {})
                     if call.name == "search_handbook":
-                        result = await _search_handbook(str(args.get("query", "")), sources)
+                        result = await _search_handbook(str(args.get("query", "")), sources, company_id)
                     elif call.name in WRITE_TOOLS and hr_tools:
                         pending.append({
                             "name": call.name,
