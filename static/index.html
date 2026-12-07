@@ -279,7 +279,8 @@ $('#doc-upload').onclick=async()=>{
     $('#doc-file').value='';await loadDocuments()}
   catch(e){m.textContent=e.message}finally{$('#doc-upload').disabled=false}};
 
-function empty(){col.innerHTML='';const e=el('div','empty','<h1>How can I help?</h1><p>Ask about GitLab’s public handbook, or your own leave and tickets.</p>');
+function empty(){col.innerHTML='';const e=el('div','empty','<h1>How can I help?</h1><p></p>');
+  e.querySelector('p').textContent=(currentUser?'Signed in to '+currentUser.company_name+'. ':'')+'Ask about your company documents, the public GitLab handbook, or your own leave and tickets.';
   const g=el('div','sugs');SUGS.forEach(([t,q])=>{const b=el('button','sug',`<b>${t}</b><small>${esc(q)}</small>`);b.onclick=()=>ask(q);g.append(b)});
   e.append(g);col.append(e)}
 function addMsg(role,node){const m=el('div','msg '+role);m.append(el('div','av',role=='user'?'You'.slice(0,1):'H'));

@@ -17,7 +17,7 @@ from app import db
 from app import observability as obs
 from app.llm import MODEL, _get_client
 from app.guardrails import detect_injection
-from app.prompts import AGENT_RULES, HANDBOOK_ONLY_RULES, SYSTEM_PROMPT
+from app.prompts import AGENT_RULES, HANDBOOK_ONLY_RULES, SYSTEM_PROMPT, company_rules, safe_company_name
 from app.retrieval import search
 from app.resilience import acall, model_chain
 from app.router import pick_model
@@ -60,7 +60,7 @@ async def _optional_session(read, write, enabled: bool):
 
 SEARCH_TOOL = types.FunctionDeclaration(
     name="search_handbook",
-    description="Search GitLab's public handbook. Use for any question about policy, process or how things work.",
+    description="Search the public GitLab handbook and the company's own uploaded documents. Use for any question about policy, process or how things work.",
     parameters=types.Schema(
         type="OBJECT",
         properties={"query": types.Schema(type="STRING", description="What to look up, in plain words")},
@@ -113,7 +113,14 @@ def _company_id_for(user_id: int) -> int | None:
             db.Membership.user_id == user_id, db.Membership.status == "active"))
 
 
-async def _search_handbook(query: str, sources: list[dict], company_id: int | None = None) -> dict:
+def _company_name_for(company_id: int) -> str | None:
+    with db.session_scope() as session:
+        return session.scalar(select(db.Company.name).where(db.Company.id == company_id))
+
+
+async def _search_handbook(
+    query: str, sources: list[dict], company_id: int | None = None, company_name: str | None = None
+) -> dict:
     args = (query, TOP_K) if company_id is None else (query, TOP_K, company_id)
     hits = await anyio.to_thread.run_sync(search, *args)  # embedding call blocks, keep it off the loop
     out = []
@@ -130,7 +137,8 @@ async def _search_handbook(query: str, sources: list[dict], company_id: int | No
         if n is None:
             sources.append(h)
             n = len(sources)
-        out.append(f"[{n}] {h['title']} > {h['heading']}\n{h['text']}")
+        label = f"{safe_company_name(company_name) or 'Company'} document" if h.get("source", "").startswith("company/") else "GitLab public handbook"
+        out.append(f"[{n}] ({label}) {h['title']} > {h['heading']}\n{h['text']}")
     return {"sources": "\n\n".join(out)}
 
 
@@ -183,6 +191,7 @@ async def _run(messages: list[dict], user_id: int | None, hr_tools: bool = True)
     ]
 
     company_id = await anyio.to_thread.run_sync(_company_id_for, user_id) if user_id is not None else None
+    company_name = await anyio.to_thread.run_sync(_company_name_for, company_id) if company_id is not None else None
     params = _server_params()
     async with _optional_stdio(params, hr_tools) as (read, write):
         async with _optional_session(read, write, hr_tools) as session:
@@ -195,7 +204,7 @@ async def _run(messages: list[dict], user_id: int | None, hr_tools: bool = True)
 
             config = types.GenerateContentConfig(
                 system_instruction=(
-                    f"{SYSTEM_PROMPT}\n{AGENT_RULES if hr_tools else HANDBOOK_ONLY_RULES}\n"
+                    f"{SYSTEM_PROMPT}\n{AGENT_RULES if hr_tools else HANDBOOK_ONLY_RULES}\n{company_rules(company_name)}\n"
                     f"Today's date: {date.today().isoformat()}."
                 ),
                 temperature=0.3,
@@ -231,7 +240,7 @@ async def _run(messages: list[dict], user_id: int | None, hr_tools: bool = True)
                 for call in calls:
                     args = dict(call.args or {})
                     if call.name == "search_handbook":
-                        result = await _search_handbook(str(args.get("query", "")), sources, company_id)
+                        result = await _search_handbook(str(args.get("query", "")), sources, company_id, company_name)
                     elif call.name in WRITE_TOOLS and hr_tools:
                         pending.append({
                             "name": call.name,
