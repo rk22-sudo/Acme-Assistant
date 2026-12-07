@@ -1,4 +1,4 @@
-ÿþï»¿fastapi
+fastapi
 uvicorn
 google-genai
 python-dotenv
@@ -9,3 +9,4 @@ httpx
 pytest
 sqlalchemy>=2,<3
 pyodbc
+pypdf>=4
