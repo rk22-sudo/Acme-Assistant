@@ -3,6 +3,6 @@
 __pycache__/
 .pytest_cache/
 pytest-cache-files-*/
-data/index/
+data/index/embed_cache.jsonl
 data/state/
 .ci-venv/

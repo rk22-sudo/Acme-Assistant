@@ -1,0 +1,12 @@
+.venv
+.env
+.git
+.github
+__pycache__
+*.pyc
+.pytest_cache
+evals
+docs
+data/handbook
+data/state
+data/index/embed_cache.jsonl
